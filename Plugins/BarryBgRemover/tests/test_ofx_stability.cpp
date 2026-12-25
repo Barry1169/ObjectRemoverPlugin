@@ -603,23 +603,44 @@ TEST(ofxStability, aiToolbarButtonsChooseAddAndSubtract) {
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(host.brushMode,5); CHECK_EQ(host.selectionMode,2); CHECK(host.brushData.empty());
-    pen.doubles[kOfxInteractPropPenPosition]={258,54}; // DETAIL + toggle
+    pen.doubles[kOfxInteractPropPenPosition]={258,54}; // + POINT
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK_EQ(host.brushMode,6); CHECK_EQ(host.selectionMode,2); CHECK(host.brushData.empty());
+    pen.doubles[kOfxInteractPropPenPosition]={378,54}; // - POINT
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK_EQ(host.brushMode,7); CHECK_EQ(host.selectionMode,2); CHECK(host.brushData.empty());
+    pen.doubles[kOfxInteractPropPenPosition]={18,18}; // DETAIL + toggle
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(host.detailRecovery,1); CHECK(host.brushData.empty());
     host.brushData=aibgr::serialiseBrushStrokes({{true,1,{{10,10},{20,20}},false,true}, {true,1,{{30,30},{40,40}},false,true}});
-    pen.doubles[kOfxInteractPropPenPosition]={18,18}; // UNDO
+    pen.doubles[kOfxInteractPropPenPosition]={138,18}; // UNDO
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
     std::vector<aibgr::BrushStroke> saved; CHECK(aibgr::parseBrushStrokes(host.brushData,saved)); CHECK_EQ(saved.size(),size_t(1));
-    pen.doubles[kOfxInteractPropPenPosition]={138,18}; // CLEAR
+    pen.doubles[kOfxInteractPropPenPosition]={258,18}; // CLEAR
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
     CHECK(aibgr::parseBrushStrokes(host.brushData,saved)); CHECK(saved.empty());
-    pen.doubles[kOfxInteractPropPenPosition]={258,18}; // OFF
+    pen.doubles[kOfxInteractPropPenPosition]={378,18}; // OFF
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
     CHECK_EQ(host.brushMode,0);
+    // Placing a + POINT after an add box persists AIBGR5 and undo removes just that point.
+    host.brushData=aibgr::serialiseBrushStrokes({{true,1,{{100,100},{400,400}},false,true}});
+    host.brushMode=6;
+    pen.doubles[kOfxInteractPropPenPosition]={600,250};
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK(host.brushData.find("AIBGR5 ")==0);
+    CHECK(aibgr::parseBrushStrokes(host.brushData,saved));
+    CHECK_EQ(saved.size(),size_t(2)); CHECK(saved[1].point); CHECK(saved[1].keep);
+    pen.doubles[kOfxInteractPropPenPosition]={138,18}; // UNDO last point
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenDown,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK_EQ(brushOverlayMain(kOfxInteractActionPenUp,h,handle(pen),nullptr),kOfxStatOK);
+    CHECK(aibgr::parseBrushStrokes(host.brushData,saved)); CHECK_EQ(saved.size(),size_t(1));
     CHECK_EQ(brushOverlayMain(kOfxActionDestroyInstance,h,nullptr,nullptr),kOfxStatOK);
     CHECK_EQ(pluginMain(kOfxActionDestroyInstance,host.effect(),nullptr,nullptr),kOfxStatOK);
 }

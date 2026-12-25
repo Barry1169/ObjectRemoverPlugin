@@ -437,9 +437,9 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
         } else {
             std::vector<BrushStroke> strokes;
             if (!parseBrushStrokes(brushData, strokes)) AIBGR_LOGE("invalid saved brush data; ignoring strokes");
-            const bool hasBox = std::any_of(strokes.begin(),strokes.end(),[](const BrushStroke& s){return s.box && s.keep;});
-            // Ready and empty box modes must never run either the old AI or colour key.
-            if (selectionMode == 3 || (selectionMode == 2 && !hasBox)) settings.enable = false;
+            const bool hasAiPrompt = std::any_of(strokes.begin(),strokes.end(),[](const BrushStroke& s){return (s.box || s.point) && s.keep;});
+            // Ready and empty AI selection modes must never run either the old AI or colour key.
+            if (selectionMode == 3 || (selectionMode == 2 && !hasAiPrompt)) settings.enable = false;
             const bool useAi = selectionMode != 2 && selectionMode != 3 && settings.model == ModelId::SmallMatte && !isPassThrough(settings) && !ctx.thumbnailRender;
             if (useAi && !aiSegmenter_ && !aiLoadAttempted_) {
                 aiLoadAttempted_ = true;
@@ -464,7 +464,7 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
             if (selectionMode == 1 && !strokes.empty()) {
                 selection_.configure(strokes, ctx);
                 pipeline_->setSelectionRefiner(&selection_);
-            } else if (selectionMode == 2 && hasBox) {
+            } else if (selectionMode == 2 && hasAiPrompt) {
                 if (!boxLoadAttempted_ && !ctx.thumbnailRender && !isPassThrough(settings)) {
                     boxLoadAttempted_=true;
                     const auto models=joinPath(workspaceDir(),"models");

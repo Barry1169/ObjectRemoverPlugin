@@ -88,3 +88,31 @@ TEST(brush, smallSeedSurvivesDownsampling) {
     CHECK(select.refine(image,matte,false).ok());
     CHECK(matte.at(400,400)>0.7f); // tiny green sample influences the unmarked subject
 }
+TEST(brush, aiPointPromptsRoundTripInAibgr5AndSkipDirectPaint) {
+    const std::vector<BrushStroke> input={
+        {true,1,{{10,20},{100,120}},false,true,false},
+        {true,1,{{40,50}},false,false,true},
+        {false,1,{{80,90}},false,false,true},
+    };
+    const std::string saved=serialiseBrushStrokes(input);
+    CHECK(saved.find("AIBGR5 ")==0);
+    std::vector<BrushStroke> parsed;
+    CHECK(parseBrushStrokes(saved,parsed));
+    CHECK_EQ(parsed.size(),size_t(3));
+    CHECK(parsed[0].box && !parsed[0].point && parsed[0].keep);
+    CHECK(!parsed[1].box && parsed[1].point && parsed[1].keep && parsed[1].points.size()==1);
+    CHECK(!parsed[2].box && parsed[2].point && !parsed[2].keep && parsed[2].points.size()==1);
+    CHECK_NEAR(parsed[1].points[0].x,40.0,1e-3); CHECK_NEAR(parsed[2].points[0].y,90.0,1e-3);
+    // Box-only prompts stay on AIBGR4 for backwards compatibility.
+    CHECK(serialiseBrushStrokes({input[0]}).find("AIBGR4 ")==0);
+    // Malformed point entries are rejected.
+    CHECK(!parseBrushStrokes("AIBGR4 1 P 1 1 10 20",parsed));
+    CHECK(!parseBrushStrokes("AIBGR5 1 P 1 2 10 20 30 40",parsed));
+    CHECK(!parseBrushStrokes("AIBGR5 1 N 1 0",parsed));
+    // Direct brush painting ignores AI point prompts.
+    Matte matte(64,64); matte.fill(0.25f);
+    FrameContext ctx; ctx.renderWindow={0,0,64,64};
+    BrushCorrections brush; brush.configure(parsed,ctx);
+    CHECK(brush.apply(matte).ok());
+    CHECK_NEAR(matte.at(40,50),0.25,1e-6);
+}

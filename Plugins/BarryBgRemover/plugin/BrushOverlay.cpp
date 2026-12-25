@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "plugin/BrushOverlay.h"
 #include "guidance/BrushStrokes.h"
+#include "inference/BoxSelector.h"
 #include "plugin/HostBridge.h"
 #include "plugin/ParamDefs.h"
 #include "plugin/ParamValues.h"
@@ -135,13 +136,13 @@ bool viewportToolbar(Toolbar& bar) {
     gl.getInt(0x0BA2u, viewport); // GL_VIEWPORT
     return toolbarViewportTransform(model,proj,viewport,bar.x,bar.y,bar.sx,bar.sy);
 }
-constexpr int kButtonWidth=120, kButtonHeight=36, kToolbarColumns=3;
+constexpr int kButtonWidth=120, kButtonHeight=36, kToolbarColumns=4;
 int toolbarHit(const Toolbar& b, OfxPointD p) {
     const double x=(p.x-b.x)/b.sx, y=(p.y-b.y)/b.sy;
     if (!std::isfinite(x) || !std::isfinite(y) || x<0 || x>=kToolbarColumns*kButtonWidth || y<0 || y>=2*kButtonHeight) return -1;
     const int col=int(x/kButtonWidth), row=int(y/kButtonHeight);
     if (x-col*kButtonWidth>=kButtonWidth-2 || y-row*kButtonHeight>=kButtonHeight-2) return -1;
-    return row==1 ? col : col+3;
+    return row==1 ? col : col+kToolbarColumns;
 }
 // Tiny built-in bitmap alphabet avoids relying on a system font or host GL text support.
 const unsigned char* letter(char c) {
@@ -158,6 +159,7 @@ const unsigned char* letter(char c) {
     case 'M': {static const unsigned char p[7]={17,27,21,21,17,17,17};return p;}
     case 'N': {static const unsigned char p[7]={17,25,21,19,17,17,17};return p;}
     case 'O': {static const unsigned char p[7]={14,17,17,17,17,17,14};return p;}
+    case 'P': {static const unsigned char p[7]={30,17,17,30,16,16,16};return p;}
     case 'R': {static const unsigned char p[7]={30,17,17,30,20,18,17};return p;}
     case 'S': {static const unsigned char p[7]={15,16,16,14,1,1,30};return p;}
     case 'T': {static const unsigned char p[7]={31,4,4,4,4,4,4};return p;}
@@ -165,25 +167,26 @@ const unsigned char* letter(char c) {
     case 'V': {static const unsigned char p[7]={17,17,17,17,17,10,4};return p;}
     case 'X': {static const unsigned char p[7]={17,17,10,4,10,17,17};return p;}
     case '+': {static const unsigned char p[7]={0,4,4,31,4,4,0};return p;}
+    case '-': {static const unsigned char p[7]={0,0,0,31,0,0,0};return p;}
     default:return blank;
     }
 }
 void drawToolbar(const Toolbar& b, int mode, int guided, bool detail) {
     static Gl gl;
     if (!gl.usable()) return;
-    const char* labels[]={"ADD BOX", "REMOVE BOX", detail ? "DETAIL ON" : "DETAIL OFF", "UNDO", "CLEAR", "OFF"};
+    const char* labels[]={"ADD BOX", "REMOVE BOX", "+ POINT", "- POINT", detail ? "DETAIL ON" : "DETAIL OFF", "UNDO", "CLEAR", "OFF"};
     gl.push(0x00000001u | 0x00000004u | 0x00002000u);
     gl.disable(0x0B71u); gl.disable(0x0B50u); gl.disable(0x0B44u);
     gl.disable(0x0BC0u); gl.disable(0x0DE1u); gl.disable(0x0BE2u);
     gl.width(2.0f);
-    for(int i=0;i<6;++i) {
-        const double x=b.x+(i%3)*kButtonWidth*b.sx, y=b.y+(i<3 ? kButtonHeight : 0)*b.sy;
-        const bool selected=(i==0&&mode==4&&(guided==2||guided==3))||(i==1&&mode==5&&guided==2)||(i==2&&detail)||(i==5&&mode==0);
+    for(int i=0;i<8;++i) {
+        const double x=b.x+(i%kToolbarColumns)*kButtonWidth*b.sx, y=b.y+(i<kToolbarColumns ? kButtonHeight : 0)*b.sy;
+        const bool selected=(i==0&&mode==4&&(guided==2||guided==3))||(i==1&&mode==5&&guided==2)||(i==2&&mode==6&&guided==2)||(i==3&&mode==7&&guided==2)||(i==4&&detail)||(i==7&&mode==0);
         gl.colour(0.045f,0.055f,0.07f,1.0f);
         gl.begin(0x0007u); gl.vertex(x,y); gl.vertex(x+118*b.sx,y); gl.vertex(x+118*b.sx,y+34*b.sy); gl.vertex(x,y+34*b.sy); gl.end();
         if(selected) gl.colour(1.0f,0.8f,0.1f,1); else gl.colour(0.65f,0.7f,0.75f,1);
         gl.begin(0x0002u); gl.vertex(x,y); gl.vertex(x+118*b.sx,y); gl.vertex(x+118*b.sx,y+34*b.sy); gl.vertex(x,y+34*b.sy); gl.end();
-        if(i==0) gl.colour(0.35f,1.0f,0.45f,1); else if(i==1) gl.colour(1.0f,0.4f,0.4f,1); else gl.colour(1,1,1,1);
+        if(i==0||i==2) gl.colour(0.35f,1.0f,0.45f,1); else if(i==1||i==3) gl.colour(1.0f,0.4f,0.4f,1); else gl.colour(1,1,1,1);
         constexpr double scale=1.7; const double textWidth=(std::strlen(labels[i])*6-1)*scale;
         const double left=(118-textWidth)/2, bottom=(34-7*scale)/2;
         gl.begin(0x0007u);
@@ -198,12 +201,39 @@ void drawToolbar(const Toolbar& b, int mode, int guided, bool detail) {
     }
     gl.pop();
 }
-void drawStrokes(const std::vector<BrushStroke>& strokes) {
+void drawStrokes(const std::vector<BrushStroke>& strokes, double markerSx = 1.0, double markerSy = 1.0) {
     static Gl gl;
     if (!gl.usable()) { static std::atomic<bool> reported{false}; if (!reported.exchange(true)) { AIBGR_LOGI("viewer overlay: OpenGL context unavailable; no brush overlay drawn"); } return; }
     gl.push(0x00000001u | 0x00000004u); // GL_CURRENT_BIT | GL_LINE_BIT
     gl.width(2.0f);
     for (const auto& s : strokes) {
+        if (s.point && !s.points.empty()) {
+            const auto p = s.points[0];
+            const double rx = 7.0 * markerSx, ry = 7.0 * markerSy;
+            // Dark outline ring for visibility on both bright and dark footage.
+            gl.colour(0.05f, 0.05f, 0.05f, 1.0f);
+            gl.width(4.0f);
+            gl.begin(0x0002u);
+            for (int j=0; j<16; ++j) {
+                const double angle = j * (6.283185307179586 / 16.0);
+                gl.vertex(p.x + rx*std::cos(angle), p.y + ry*std::sin(angle));
+            }
+            gl.end();
+            // Bright green (+) or red (-) ring and crosshair.
+            gl.width(2.0f);
+            gl.colour(s.keep ? 0.25f : 1.0f, s.keep ? 1.0f : 0.3f, s.keep ? 0.35f : 0.3f, 1.0f);
+            gl.begin(0x0002u);
+            for (int j=0; j<16; ++j) {
+                const double angle = j * (6.283185307179586 / 16.0);
+                gl.vertex(p.x + rx*std::cos(angle), p.y + ry*std::sin(angle));
+            }
+            gl.end();
+            gl.begin(0x0001u); // GL_LINES
+            gl.vertex(p.x - rx*0.65, p.y); gl.vertex(p.x + rx*0.65, p.y);
+            if (s.keep) { gl.vertex(p.x, p.y - ry*0.65); gl.vertex(p.x, p.y + ry*0.65); }
+            gl.end();
+            continue;
+        }
         gl.colour(s.outline ? 1.0f : s.keep ? 0.0f : 1.0f, s.outline || s.keep ? 1.0f : 0.0f, 0.0f, 1.0f);
         if (s.box && s.points.size()==2) {
             const auto a=s.points[0],b=s.points[1]; gl.begin(0x0002u);
@@ -276,21 +306,30 @@ OfxStatus brushOverlayMain(const char* action, const void* handle, OfxPropertySe
         };
         const double time = args.getDouble(kOfxPropTime, 0, 0);
         if (!std::strcmp(action, kOfxInteractActionDraw)) {
+            int mode=0, guided=0, detail=0; const ParamReader reader(bridge.params(),params);
+            reader.getInt(pname::kBrushMode,time,mode); reader.getInt(pname::kSelectionMode,time,guided);
+            reader.getInt(pname::kBoxDetailRecovery,time,detail);
+            Toolbar bar{};
+            const bool haveToolbar = toolbarGeometry(effect,time,args,props,bar);
+            if (haveToolbar) {
+                viewportToolbar(bar); // fall back to the source corner if unavailable
+                std::lock_guard<std::mutex> lock(state->mutex); state->toolbar=bar; state->toolbarValid=true;
+            }
+            const double markerSx = haveToolbar ? bar.sx : 1.0;
+            const double markerSy = haveToolbar ? bar.sy : 1.0;
             std::vector<BrushStroke> strokes;
+            if (guided == 2) {
+                std::vector<BrushStroke> saved;
+                if (readStrokes(params, time, saved)) {
+                    for (const auto& s : saved) if (s.point) strokes.push_back(s);
+                }
+            }
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (state->dragging) strokes.push_back(state->current);
             }
-            drawStrokes(strokes);
-            Toolbar bar{};
-            if (toolbarGeometry(effect,time,args,props,bar)) {
-                viewportToolbar(bar); // fall back to the source corner if unavailable
-                { std::lock_guard<std::mutex> lock(state->mutex); state->toolbar=bar; state->toolbarValid=true; }
-                int mode=0, guided=0, detail=0; const ParamReader reader(bridge.params(),params);
-                reader.getInt(pname::kBrushMode,time,mode); reader.getInt(pname::kSelectionMode,time,guided);
-                reader.getInt(pname::kBoxDetailRecovery,time,detail);
-                drawToolbar(bar,mode,guided,detail!=0);
-            }
+            drawStrokes(strokes, markerSx, markerSy);
+            if (haveToolbar) drawToolbar(bar,mode,guided,detail!=0);
             return kOfxStatOK;
         }
         if (!std::strcmp(action, kOfxInteractActionLoseFocus)) {
@@ -315,13 +354,13 @@ OfxStatus brushOverlayMain(const char* action, const void* handle, OfxPropertySe
                     return p && paramSuite && paramSuite->paramSetValue && paramSuite->paramSetValue(p,value)==kOfxStatOK;
                 };
                 bool ok=true;
-                if(button==0 || button==1) {
-                    ok=setChoice(pname::kBrushMode,button==0 ? 4 : 5);
+                if(button==0 || button==1 || button==2 || button==3) {
+                    ok=setChoice(pname::kBrushMode, button==0 ? 4 : button==1 ? 5 : button==2 ? 6 : 7);
                     ok=setChoice(pname::kSelectionMode,2) && ok;
-                } else if(button==2) {
+                } else if(button==4) {
                     int detail=0; reader.getInt(pname::kBoxDetailRecovery,time,detail);
                     ok=setChoice(pname::kBoxDetailRecovery,detail ? 0 : 1);
-                } else if(button==3 || button==4) editSavedBrush(params,time,button==4);
+                } else if(button==5 || button==6) editSavedBrush(params,time,button==6);
                 else ok=setChoice(pname::kBrushMode,0);
                 if(!ok) AIBGR_LOGE("viewer toolbar: host rejected parameter change");
                 if (suite->interactRedraw) suite->interactRedraw(interact);
@@ -329,22 +368,29 @@ OfxStatus brushOverlayMain(const char* action, const void* handle, OfxPropertySe
             }
             reader.getInt(pname::kBrushMode, time, mode);
             reader.getDouble(pname::kBrushRadius, time, radius);
-            if ((mode != 1 && mode != 2 && mode != 3 && mode != 4 && mode != 5) || !std::isfinite(radius)) return kOfxStatReplyDefault;
-            if (mode==4 || mode==5) {
+            if ((mode != 1 && mode != 2 && mode != 3 && mode != 4 && mode != 5 && mode != 6 && mode != 7) || !std::isfinite(radius)) return kOfxStatReplyDefault;
+            if (mode==4 || mode==5 || mode==6 || mode==7) {
                 int selected=0; reader.getInt(pname::kSelectionMode,time,selected);
                 if(selected!=2) {
                     auto param=reader.handle(pname::kSelectionMode);
                     if(!param || !bridge.params()->paramSetValue || bridge.params()->paramSetValue(param,2)!=kOfxStatOK) {
-                        AIBGR_LOGE("viewer box: could not enable AI selection mode"); return kOfxStatReplyDefault;
+                        AIBGR_LOGE("viewer AI prompt: could not enable AI selection mode"); return kOfxStatReplyDefault;
                     }
                 }
             }
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
-                state->current = BrushStroke{}; state->overflow = false; state->current.keep = (mode == 1 || mode == 4); state->current.outline = (mode == 3); state->current.box = (mode == 4 || mode == 5); state->current.radius = std::clamp(radius,1.0,200.0);
-                state->current.points.push_back({pos.x,pos.y}); if (state->current.box) state->current.points.push_back({pos.x,pos.y}); state->dragging = true;
+                state->current = BrushStroke{}; state->overflow = false;
+                state->current.keep = (mode == 1 || mode == 4 || mode == 6);
+                state->current.outline = (mode == 3);
+                state->current.box = (mode == 4 || mode == 5);
+                state->current.point = (mode == 6 || mode == 7);
+                state->current.radius = std::clamp(radius,1.0,200.0);
+                state->current.points.push_back({pos.x,pos.y});
+                if (state->current.box) state->current.points.push_back({pos.x,pos.y});
+                state->dragging = true;
             }
-            AIBGR_LOGI("viewer brush: started %s stroke", mode == 1 ? "keep" : mode == 2 ? "remove" : mode == 3 ? "outline" : mode == 4 ? "add box" : "remove box");
+            AIBGR_LOGI("viewer brush: started %s", mode == 1 ? "keep stroke" : mode == 2 ? "remove stroke" : mode == 3 ? "outline" : mode == 4 ? "add box" : mode == 5 ? "remove box" : mode == 6 ? "add point" : "remove point");
             if (suite->interactRedraw) suite->interactRedraw(interact);
             return kOfxStatOK;
         }
@@ -358,9 +404,12 @@ OfxStatus brushOverlayMain(const char* action, const void* handle, OfxPropertySe
                 if (state->buttonDown) { if (isUp) state->buttonDown=false; return kOfxStatOK; }
                 if (!state->dragging) return kOfxStatReplyDefault;
                 const auto& last = state->current.points.back();
-                if (state->current.box && havePosition && std::isfinite(pos.x) && std::isfinite(pos.y) && std::abs(pos.x)<=1000000 && std::abs(pos.y)<=1000000) {
+                const bool validPos = havePosition && std::isfinite(pos.x) && std::isfinite(pos.y) && std::abs(pos.x)<=1000000 && std::abs(pos.y)<=1000000;
+                if (state->current.point && validPos) {
+                    state->current.points[0]={pos.x,pos.y};
+                } else if (state->current.box && validPos) {
                     state->current.points[1]={pos.x,pos.y};
-                } else if (!state->current.box && havePosition && std::isfinite(pos.x) && std::isfinite(pos.y) && std::abs(pos.x)<=1000000 && std::abs(pos.y)<=1000000 &&
+                } else if (!state->current.box && !state->current.point && validPos &&
                     std::hypot(pos.x-last.x,pos.y-last.y) > (state->current.outline ? 10.0 : state->current.radius*0.2)) {
                     if (state->current.points.size() < kMaxPointsPerStroke) state->current.points.push_back({pos.x,pos.y});
                     else state->overflow=true;
@@ -379,18 +428,28 @@ OfxStatus brushOverlayMain(const char* action, const void* handle, OfxPropertySe
                 if (readStrokes(params, time, strokes)) {
                     size_t count = finished.points.size();
                     for (const auto& s : strokes) count += s.points.size();
+                    const size_t totalAiPoints = static_cast<size_t>(std::count_if(strokes.begin(), strokes.end(), [](const BrushStroke& s){ return s.point; }));
+                    size_t trailingPoints = 0;
+                    for (auto it = strokes.rbegin(); it != strokes.rend(); ++it) {
+                        if (it->box) break;
+                        if (it->point) ++trailingPoints;
+                    }
                     if (overflow) {
                         warn("Stroke discarded: too many sampled points. Draw a shorter stroke, or use Undo/Clear.");
                     } else if (finished.box && (std::abs(finished.points[0].x-finished.points[1].x)<1 || std::abs(finished.points[0].y-finished.points[1].y)<1)) {
                         warn("Draw a box around the object rather than clicking a single point.");
                     } else if (finished.outline && finished.points.size() < 3) {
                         warn("Outline needs at least three points; draw a longer outline.");
-                    } else if (finished.box && std::count_if(strokes.begin(),strokes.end(),[](const BrushStroke& s){return s.box;}) >= 32) {
+                    } else if (finished.box && static_cast<size_t>(std::count_if(strokes.begin(),strokes.end(),[](const BrushStroke& s){return s.box;})) >= kMaxAiBoxes) {
                         warn("AI box limit reached (32). Use Undo or Clear to remove boxes.");
+                    } else if (finished.point && totalAiPoints >= kMaxAiPoints) {
+                        warn("AI refinement point limit reached (128). Use Undo or Clear to make space.");
+                    } else if (finished.point && trailingPoints >= kMaxAiPointsPerPrompt) {
+                        warn("Too many refinement points on this prompt (64). Draw a new box or use Undo/Clear.");
                     } else if (count <= kMaxBrushPoints) {
                         strokes.push_back(std::move(finished));
-                        if (!writeStrokes(params, strokes)) warn("Resolve could not save this stroke. The stroke was not applied.");
-                        else AIBGR_LOGI("viewer brush: committed stroke with %zu points", strokes.back().points.size());
+                        if (!writeStrokes(params, strokes)) warn("Resolve could not save this prompt. The prompt was not applied.");
+                        else AIBGR_LOGI("viewer brush: committed %s with %zu points", strokes.back().point ? (strokes.back().keep ? "AI add point" : "AI remove point") : "stroke", strokes.back().points.size());
                     } else warn("Stroke limit reached; stroke not applied. Use Undo or Clear to make space.");
                 } else warn("Saved strokes could not be read; the new stroke was not applied.");
             }

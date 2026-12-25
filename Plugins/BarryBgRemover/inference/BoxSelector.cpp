@@ -24,6 +24,76 @@ struct Value { const OrtApi* api; OrtValue* v=nullptr; ~Value(){if(v) api->Relea
 struct Shape { const OrtApi* api; OrtTensorTypeAndShapeInfo* v=nullptr; ~Shape(){if(v) api->ReleaseTensorTypeAndShapeInfo(v);} };
 uint64_t hashBytes(uint64_t hash,const void* p,size_t n) { const auto* b=static_cast<const unsigned char*>(p); while(n--) { hash^=*b++; hash*=1099511628211ULL; } return hash; }
 }
+
+std::vector<SamPromptQuery> buildSamPromptQueries(
+    const std::vector<BrushStroke>& strokes,
+    const FrameContext& ctx,
+    int imageWidth, int imageHeight,
+    int encoderWidth, int encoderHeight) {
+    if (imageWidth <= 0 || imageHeight <= 0 || encoderWidth <= 0 || encoderHeight <= 0) {
+        throw std::runtime_error("invalid selection image dimensions");
+    }
+    const double sx = ctx.renderScaleX / std::max(ctx.pixelAspectX, 1e-8);
+    const double sy = ctx.renderScaleY;
+    if (!(sx > 0 && sy > 0 && std::isfinite(sx) && std::isfinite(sy))) {
+        throw std::runtime_error("invalid selection coordinates");
+    }
+    auto mapX = [&](double v) {
+        return float(std::clamp((v * sx - ctx.renderWindow.x1) * encoderWidth / imageWidth,
+                                0.0, double(encoderWidth - 1)));
+    };
+    auto mapY = [&](double v) {
+        return float(std::clamp(encoderHeight - (v * sy - ctx.renderWindow.y1) * encoderHeight / imageHeight,
+                                0.0, double(encoderHeight - 1)));
+    };
+
+    std::vector<SamPromptQuery> queries;
+    size_t boxes = 0;
+    size_t totalPoints = 0;
+    size_t currentPoints = 0;
+    bool hasAdd = false;
+
+    for (const auto& s : strokes) {
+        if (s.box && s.points.size() == 2) {
+            if (++boxes > kMaxAiBoxes) throw std::runtime_error("maximum 32 AI boxes exceeded");
+            const float x1 = mapX(s.points[0].x), x2 = mapX(s.points[1].x);
+            const float y1 = mapY(s.points[0].y), y2 = mapY(s.points[1].y);
+            if (std::abs(x1 - x2) < 1 || std::abs(y1 - y2) < 1) continue;
+            if (s.keep) hasAdd = true;
+            SamPromptQuery q;
+            q.keep = s.keep;
+            q.hasBox = true;
+            q.coords = {std::min(x1, x2), std::min(y1, y2), std::max(x1, x2), std::max(y1, y2)};
+            q.labels = {2.0f, 3.0f};
+            queries.push_back(std::move(q));
+            currentPoints = 0;
+        } else if (s.point && s.points.size() == 1) {
+            if (++totalPoints > kMaxAiPoints) {
+                throw std::runtime_error("maximum 128 AI refinement points exceeded");
+            }
+            if (queries.empty()) {
+                SamPromptQuery q;
+                q.keep = true;
+                q.hasBox = false;
+                queries.push_back(std::move(q));
+                currentPoints = 0;
+            }
+            if (++currentPoints > kMaxAiPointsPerPrompt) {
+                throw std::runtime_error("maximum 64 AI refinement points per prompt exceeded");
+            }
+            if (s.keep) hasAdd = true;
+            SamPromptQuery& target = queries.back();
+            target.coords.push_back(mapX(s.points[0].x));
+            target.coords.push_back(mapY(s.points[0].y));
+            // For add queries (or standalone points): +point => label 1 (fg), -point => label 0 (bg).
+            // For remove queries: -point => label 1 (part of removed region), +point => label 0 (keep/protect).
+            target.labels.push_back((s.keep == target.keep) ? 1.0f : 0.0f);
+        }
+    }
+
+    if (!hasAdd) throw std::runtime_error("draw an add box or add point first");
+    return queries;
+}
 struct BoxSelector::Impl {
 #if defined(_WIN32)
     HMODULE library=nullptr;
@@ -111,27 +181,28 @@ struct BoxSelector::Impl {
         hash=hashBytes(hash,&inverted,sizeof(inverted)); hash=hashBytes(hash,&recoverDetail,sizeof(recoverDetail));
         const std::string key=serialiseBrushStrokes(strokes); hash=hashBytes(hash,key.data(),key.size());
         if(maskValid && hash==maskHash && full.width()==iw && full.height()==ih) { std::copy(full.data(),full.data()+full.floatCount(),matte.data()); return; }
-        const double sx=ctx.renderScaleX/std::max(ctx.pixelAspectX,1e-8),sy=ctx.renderScaleY;
-        if(!(sx>0 && sy>0 && std::isfinite(sx) && std::isfinite(sy))) throw std::runtime_error("invalid selection coordinates");
-        small.resize(w,h); small.fill(0); size_t boxes=0; bool hasAdd=false;
-        for(const auto& s:strokes) {
-            if(!s.box || s.points.size()!=2) continue;
-            if(++boxes>32) throw std::runtime_error("maximum 32 AI boxes exceeded");
-            auto x=[&](double v){return float(std::clamp((v*sx-ctx.renderWindow.x1)*w/iw,0.0,double(w-1)));};
-            auto y=[&](double v){return float(std::clamp(h-(v*sy-ctx.renderWindow.y1)*h/ih,0.0,double(h-1)));};
-            const float x1=x(s.points[0].x), x2=x(s.points[1].x), y1=y(s.points[0].y), y2=y(s.points[1].y);
-            if(std::abs(x1-x2)<1 || std::abs(y1-y2)<1) continue;
-            if(s.keep) hasAdd=true;
-            float coords[]={std::min(x1,x2),std::min(y1,y2),std::max(x1,x2),std::max(y1,y2)};
-            float labels[]={2,3}; int64_t orig[]={h,w},pd[]={1,1,2,2},ld[]={1,1,2},od[]={2};
+        auto queries = buildSamPromptQueries(strokes, ctx, iw, ih, w, h);
+        small.resize(w,h); small.fill(0);
+        for(auto& query:queries) {
+            if (query.labels.empty()) continue;
+            const int64_t numPoints = static_cast<int64_t>(query.labels.size());
+            int64_t orig[]={h,w}, pd[]={1,1,numPoints,2}, ld[]={1,1,numPoints}, od[]={2};
             Value pt{api},lab{api},size{api},mask{api},iou{api};
-            check(api->CreateTensorWithDataAsOrtValue(memory,coords,sizeof(coords),pd,4,ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,&pt.v));
-            check(api->CreateTensorWithDataAsOrtValue(memory,labels,sizeof(labels),ld,3,ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,&lab.v));
+            check(api->CreateTensorWithDataAsOrtValue(memory,query.coords.data(),query.coords.size()*sizeof(float),pd,4,ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,&pt.v));
+            check(api->CreateTensorWithDataAsOrtValue(memory,query.labels.data(),query.labels.size()*sizeof(float),ld,3,ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,&lab.v));
             check(api->CreateTensorWithDataAsOrtValue(memory,orig,sizeof(orig),od,1,ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,&size.v));
             const char* names[]={"image_embeddings","batched_point_coords","batched_point_labels","orig_im_size"};
             const OrtValue* values[]={embedding,pt.v,lab.v,size.v}; const char* outs[]={"output_masks","iou_predictions"};
             OrtValue* results[]={nullptr,nullptr}; OrtStatus* status=api->Run(decoder,nullptr,names,values,4,outs,2,results);
-            mask.v=results[0]; iou.v=results[1]; check(status);
+            mask.v=results[0]; iou.v=results[1];
+            if (status) {
+                std::string msg = api->GetErrorMessage(status);
+                api->ReleaseStatus(status);
+                if (numPoints != 2) {
+                    msg += " (multi-point refinement requires a decoder with dynamic num_points)";
+                }
+                throw std::runtime_error(msg);
+            }
             shape(mask.v,{1,1,3,h,w},ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT); shape(iou.v,{1,1,3},ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
             float *pred=nullptr,*scores=nullptr; check(api->GetTensorMutableData(mask.v,reinterpret_cast<void**>(&pred))); check(api->GetTensorMutableData(iou.v,reinterpret_cast<void**>(&scores)));
             if(!pred || !scores || !std::isfinite(scores[0]) || !std::isfinite(scores[1]) || !std::isfinite(scores[2])) throw std::runtime_error("invalid box output");
@@ -141,7 +212,7 @@ struct BoxSelector::Impl {
             // the most similar reasonably scored alternate: wildly different objects are not
             // merged. This can still retain background, so it remains an explicit user choice.
             int alternate=-1; double bestOverlap=0.45;
-            if (recoverDetail && s.keep) for(int candidate=0;candidate<3;++candidate) {
+            if (recoverDetail && query.keep) for(int candidate=0;candidate<3;++candidate) {
                 if(candidate==best || scores[candidate]<scores[best]-0.4f) continue;
                 size_t intersection=0, uni=0; const float* other=pred+plane*candidate;
                 for(size_t i=0;i<plane;++i) {
@@ -155,10 +226,9 @@ struct BoxSelector::Impl {
                 const size_t i=size_t(h-1-yy)*w+xx; const float v=result[i];
                 if(!std::isfinite(v)) throw std::runtime_error("non-finite selection output");
                 const bool extra=alternate>=0 && pred[plane*alternate+i]>0;
-                if(v>0 || extra) small.at(xx,yy)=s.keep ? 1.0f : 0.0f;
+                if(v>0 || extra) small.at(xx,yy)=query.keep ? 1.0f : 0.0f;
             }
         }
-        if(!hasAdd) throw std::runtime_error("draw an add box first");
         if(inverted) for(size_t i=0;i<small.floatCount();++i) small.data()[i]=1-small.data()[i];
         full.resize(iw,ih); resizeEdgeAware(small,scaled,image,full);
         maskHash=hash; maskValid=true; std::copy(full.data(),full.data()+full.floatCount(),matte.data());
