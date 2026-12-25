@@ -90,6 +90,10 @@ struct Gl {
         library = LoadLibraryW(L"opengl32.dll");
         auto sym = [this](const char* n) -> void* { return library ? reinterpret_cast<void*>(GetProcAddress(library,n)) : nullptr; };
         getContext = reinterpret_cast<GetContext>(sym("wglGetCurrentContext"));
+#elif defined(__APPLE__)
+        library = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_LAZY | RTLD_LOCAL);
+        auto sym = [this](const char* n) -> void* { return library ? dlsym(library,n) : nullptr; };
+        getContext = reinterpret_cast<GetContext>(sym("CGLGetCurrentContext"));
 #else
         library = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
         auto sym = [this](const char* n) -> void* { return library ? dlsym(library,n) : nullptr; };

@@ -35,6 +35,13 @@ install(TARGETS ${OFX_PLUGIN_NAME}
         LIBRARY DESTINATION "${AIBGR_BUNDLE_STAGING}/Contents/${AIBGR_ARCH_DIR}"
         RUNTIME DESTINATION "${AIBGR_BUNDLE_STAGING}/Contents/${AIBGR_ARCH_DIR}")
 
+if(APPLE)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
+                 "${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist" @ONLY)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist"
+          DESTINATION "${AIBGR_BUNDLE_STAGING}/Contents")
+endif()
+
 # Ship the licence notices alongside the binary. Not OPTIONAL: if this file ever goes missing the
 # install should fail loudly rather than silently ship a bundle with no attribution. The file itself
 # says which components are actually redistributed at each phase, including the NVIDIA CUDA/cuDNN

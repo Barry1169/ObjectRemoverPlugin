@@ -11,9 +11,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
 #include <direct.h>
 #include <io.h>
+#include <windows.h>
 #else
 #include <dlfcn.h>
 #include <pwd.h>
@@ -32,8 +32,8 @@ std::wstring widen(std::string_view utf8) {
     if (utf8.empty()) {
         return {};
     }
-    const int needed = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
-                                             static_cast<int>(utf8.size()), nullptr, 0);
+    const int needed =
+        ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (needed <= 0) {
         return {};
     }
@@ -47,9 +47,8 @@ std::string narrow(std::wstring_view wide) {
     if (wide.empty()) {
         return {};
     }
-    const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide.data(),
-                                             static_cast<int>(wide.size()), nullptr, 0, nullptr,
-                                             nullptr);
+    const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                                             nullptr, 0, nullptr, nullptr);
     if (needed <= 0) {
         return {};
     }
@@ -62,9 +61,9 @@ std::string narrow(std::wstring_view wide) {
 namespace {
 bool selfModuleHandle(HMODULE* out) noexcept {
     // FROM_ADDRESS + UNCHANGED_REFCOUNT: no DllMain needed and no lifetime side effects.
-    return ::GetModuleHandleExW(
-               GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-               reinterpret_cast<LPCWSTR>(&selfModuleHandle), out) != 0;
+    return ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(&selfModuleHandle), out) != 0;
 }
 } // namespace
 
@@ -154,7 +153,7 @@ bool statPath(std::string_view utf8Path, bool* isDir) noexcept {
     return true;
 #else
     std::string p(utf8Path);
-    struct stat st {};
+    struct stat st{};
     if (::stat(p.c_str(), &st) != 0) {
         return false;
     }
@@ -182,14 +181,14 @@ long long fileSize(std::string_view utf8Path) {
     if (w.empty()) {
         return -1;
     }
-    struct _stat64 st {};
+    struct _stat64 st{};
     if (::_wstat64(w.c_str(), &st) != 0) {
         return -1;
     }
     return static_cast<long long>(st.st_size);
 #else
     std::string p(utf8Path);
-    struct stat st {};
+    struct stat st{};
     if (::stat(p.c_str(), &st) != 0) {
         return -1;
     }
@@ -284,7 +283,35 @@ std::string userCacheDir() {
     if (home == nullptr || *home == '\0') {
         return {};
     }
+#if defined(__APPLE__)
+    return joinPath(joinPath(home, "Library"), "Caches");
+#else
     return joinPath(home, ".cache");
+#endif
+#endif
+}
+
+std::string userDataDir() {
+#if defined(_WIN32)
+    return userCacheDir();
+#else
+    const char* home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0') {
+        const struct passwd* pw = ::getpwuid(::getuid());
+        home = (pw != nullptr) ? pw->pw_dir : nullptr;
+    }
+    if (home == nullptr || *home == '\0') {
+        return {};
+    }
+#if defined(__APPLE__)
+    return joinPath(joinPath(home, "Library"), "Application Support");
+#else
+    const char* xdg = std::getenv("XDG_DATA_HOME");
+    if (xdg != nullptr && *xdg != '\0') {
+        return std::string(xdg);
+    }
+    return joinPath(home, ".local/share");
+#endif
 #endif
 }
 

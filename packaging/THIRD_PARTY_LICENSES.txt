@@ -2,9 +2,8 @@
 THIRD-PARTY LICENSES — AI Background Remover (AiBgRemover) OpenFX plugin
 ================================================================================
 
-This file ships inside the plugin bundle, next to the .ofx binary:
-
-    AiBgRemover.ofx.bundle/Contents/Win64/THIRD_PARTY_LICENSES.txt
+This file ships inside the plugin bundle, next to the .ofx binary, under the
+platform-specific Contents directory (Win64, Linux-x86-64, or MacOS).
 
 It is written to be accurate rather than exhaustive-by-default. Each component is
 labelled with whether it is actually redistributed in the bundle, because that is
@@ -21,15 +20,21 @@ Current repository:
     ONNX Runtime C API header ....... MIT (vendored source/header)
     stb_image PNG decoder ........... MIT (vendored; compiled into plugin)
 
-Individual project source files carry MIT SPDX headers, but the repository has no
-project-wide LICENSE file. The project owner should clarify licensing and copyright
-before distribution. Third-party components retain their own terms.
+Project attribution notice: the root LICENSE and section 7 state
+"Copyright (c) 2026 Barry". The copyright holder must own or have permission to
+license all project contributions before shipping. A repository username or
+commit author identity alone is not proof of copyright ownership.
 
-No runtime DLL or model weights are included in the plugin bundle. The optional
-setup scripts separately download Microsoft's CPU ONNX Runtime, rembg's U2NetP,
-and/or EfficientSAM-Ti models into the user's checkout. See sections 2, 5 and 7
-for provenance, license terms and unresolved weights licensing. No GPU provider
-is implemented.
+The project source is licensed under MIT; see the repository's root LICENSE file.
+A copy of the project license is included in section 7 below for binary distributions.
+Third-party components and model weights retain their own terms.
+
+No runtime library or model weights are included in the plugin bundle or release
+archives. The packaged asset helpers separately download Microsoft's CPU ONNX
+Runtime and EfficientSAM-Ti models into the user's per-user application-data
+folder. The optional legacy U2NetP setup is a separate developer/source workflow
+and is not included in the installers. See sections 2, 5 and 8 for provenance,
+license terms and unresolved weights licensing. No GPU provider is implemented.
 
 Sections 3 and 4 describe possible future providers, not the current build.
 
@@ -81,14 +86,18 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ================================================================================
 
 Used for: local AI inference. Loaded at RUN TIME through LoadLibraryW and the
-OrtGetApiBase entry point; the plugin never links onnxruntime.lib. If the DLL is
-absent the plugin degrades to its built-in colour key rather than failing to load.
+OrtGetApiBase entry point; the plugin never links onnxruntime.lib. The legacy
+automatic U2NetP path falls back to the built-in colour key when the model or
+runtime cannot be loaded. EfficientSAM box selection instead passes the source
+through if its models/runtime are unavailable or inference fails. Neither the
+runtime nor model files are bundled with this plugin.
 
 The MIT licence below is the text ONNX Runtime ships with. Verify it against the
 exact archive you download before shipping, since the copyright year and the list
 of bundled sub-components (protobuf, nsync, Eigen, and so on) change between
-releases and each release carries its own ThirdPartyNotices.txt. THAT file must
-be copied alongside the DLL — this section is not a substitute for it.
+releases and each release carries its own ThirdPartyNotices.txt. The setup script
+retains that upstream notice file beside the separately downloaded runtime DLL;
+this section is not a substitute for the exact release notice.
 
     MIT License
 
@@ -238,7 +247,7 @@ SOFTWARE.
 
 MIT License
 
-Copyright (c) 2026 Hirdesh
+Copyright (c) 2026 Barry
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -260,11 +269,7 @@ SOFTWARE.
 
 
 ================================================================================
-END OF FILE
-================================================================================
-
-================================================================================
-7. EfficientSAM-Ti — OPTIONAL WEIGHTS, DOWNLOADED SEPARATELY
+8. EfficientSAM-Ti — OPTIONAL WEIGHTS, DOWNLOADED SEPARATELY
 ================================================================================
 The optional box-selection feature loads the original EfficientSAM-Ti ONNX encoder
 and decoder from the user's workspace, not from this bundle. The setup script
@@ -272,3 +277,8 @@ fetches fixed Git blobs published by https://github.com/yformer/EfficientSAM and
 verifies SHA-256 hashes. The upstream repository is licensed Apache-2.0; review
 its LICENSE and the provenance and terms of the model weights and training data
 before redistribution. No model weights are redistributed in this bundle.
+
+
+================================================================================
+END OF FILE
+================================================================================

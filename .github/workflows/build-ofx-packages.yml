@@ -1,0 +1,169 @@
+name: Build Resolve OFX packages
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2022
+            package: windows-x64
+          - name: Linux x86-64
+            os: ubuntu-22.04
+            package: linux-x86_64
+          - name: macOS universal
+            os: macos-14
+            package: macos-universal
+    steps:
+      - name: Check out plugin source
+        uses: actions/checkout@v4
+
+      - name: Check out OpenFX headers
+        uses: actions/checkout@v4
+        with:
+          repository: AcademySoftwareFoundation/openfx
+          ref: main
+          path: openfx-sdk
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = '1.0.0'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME -replace '^v', '' }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version: $version" }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DOPENFX_SDK_DIR=$env:GITHUB_WORKSPACE\openfx-sdk" "-DAIBGR_RELEASE_VERSION=$version" -DBUILD_TESTS=ON -DAIBGR_WORK_DIR=
+
+      - name: Configure (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          release_version=1.0.0
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            release_version="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$release_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release version: $release_version" >&2
+            exit 1
+          fi
+          cmake_args=(-S . -B build
+            -DOPENFX_SDK_DIR="$GITHUB_WORKSPACE/openfx-sdk"
+            "-DAIBGR_RELEASE_VERSION=$release_version"
+            -DBUILD_TESTS=ON
+            -DAIBGR_WORK_DIR=
+            -DCMAKE_BUILD_TYPE=Release)
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            cmake_args+=('-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64')
+          fi
+          cmake "${cmake_args[@]}"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build --config Release --output-on-failure
+
+      - name: Stage OFX bundle
+        shell: bash
+        run: |
+          mkdir -p out/stage out/packages
+          cmake --install build --config Release --prefix "$GITHUB_WORKSPACE/out/stage"
+          cp packaging/INSTALL.md out/stage/INSTALL.md
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          install -m 0755 tools/setup-assets.sh out/stage/setup-assets.sh
+          install -m 0755 tools/install-plugin.sh out/stage/install-plugin.sh
+          tar -C out/stage -czf out/packages/AiBgRemover-Linux-x86_64.tar.gz \
+            AiBgRemover.ofx.bundle INSTALL.md install-plugin.sh setup-assets.sh
+
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          install -m 0755 tools/setup-assets.sh out/stage/setup-assets.sh
+          install -m 0755 tools/install-plugin.sh out/stage/install-plugin.sh
+          (cd out/stage && zip -r -X "$GITHUB_WORKSPACE/out/packages/AiBgRemover-macOS-universal.zip" \
+            AiBgRemover.ofx.bundle INSTALL.md install-plugin.sh setup-assets.sh)
+
+      - name: Package Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'out\stage'
+          $packages = Join-Path $env:GITHUB_WORKSPACE 'out\packages'
+          New-Item -ItemType Directory -Force -Path $packages | Out-Null
+          choco install innosetup --yes --no-progress
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc" }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^v', '' } else { '1.0.0' }
+          $bundle = Join-Path $stage 'AiBgRemover.ofx.bundle'
+          & $iscc "/DBundleDir=$bundle" "/DToolsDir=$env:GITHUB_WORKSPACE\tools" "/DVersion=$version" 'packaging\windows\AiBgRemover.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Join-Path $env:GITHUB_WORKSPACE 'build\installer\AiBgRemover-Setup-Windows-x64.exe'
+          if (!(Test-Path $installer)) { throw "Expected installer was not produced: $installer" }
+          Copy-Item -LiteralPath $installer -Destination $packages
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AiBgRemover-${{ matrix.package }}
+          path: out/packages/*
+          if-no-files-found: error
+          retention-days: 30
+
+  draft-release:
+    name: Upload packages to a draft GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out release notes
+        uses: actions/checkout@v4
+
+      - name: Download platform packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create package checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! find release-assets -maxdepth 1 -type f -print -quit | grep -q .; then
+            echo 'No platform packages were downloaded.' >&2
+            exit 1
+          fi
+          (cd release-assets && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | xargs -0 -r sha256sum) > release-assets/SHA256SUMS.txt
+
+      - name: Create draft release with packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          mapfile -d '' assets < <(find release-assets -type f -print0)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo 'No release assets were produced.' >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+            --draft --notes-file packaging/INSTALL.md \
+            --title "AI Background Remover $GITHUB_REF_NAME"

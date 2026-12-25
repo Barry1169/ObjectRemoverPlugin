@@ -29,7 +29,7 @@ TEST(settings, defaultsDoTheJobWithoutAnyTweaking) {
     CHECK(s.quality == QualityPreset::Balanced512);
     CHECK(s.processingMode == ProcessingMode::Automatic);
     CHECK_NEAR(s.backgroundTransparency, 1.0f, 0.0); // background fully removed
-    CHECK(!isPassThrough(s)); // the default really does something
+    CHECK(!isPassThrough(s));                        // the default really does something
     CHECK(s.model == ModelId::Auto);
     CHECK(s.inputColorSpace == ColorSpaceAssumption::Auto);
     CHECK(s.processingResolution == ProcessingResolutionMode::FollowHost);
@@ -142,21 +142,24 @@ TEST(settings, rawMatteHashTracksWhatTheSegmenterSees) {
 
     CHECK(mutated([](PipelineSettings& s) { s.quality = QualityPreset::Maximum1024; }) != h);
     CHECK(mutated([](PipelineSettings& s) { s.model = ModelId::ViTMatte; }) != h);
-    CHECK(mutated([](PipelineSettings& s) {
-        s.processingMode = ProcessingMode::InvertRemoveSubject;
-    }) != h);
-    CHECK(mutated([](PipelineSettings& s) {
-        s.inputColorSpace = ColorSpaceAssumption::LogC;
-    }) != h);
-    CHECK(mutated([](PipelineSettings& s) { s.despecklePx = 40; }) != h);
-    CHECK(mutated([](PipelineSettings& s) { s.enable = false; }) != h);
+    CHECK(mutated([](PipelineSettings& s) { s.inputColorSpace = ColorSpaceAssumption::LogC; }) !=
+          h);
+    CHECK(mutated([](PipelineSettings& s) { s.fallbackKeyTolerance += 0.1f; }) != h);
+
+    CHECK_EQ(mutated([](PipelineSettings& s) {
+                 s.processingMode = ProcessingMode::InvertRemoveSubject;
+             }),
+             h);
+    CHECK_EQ(mutated([](PipelineSettings& s) { s.despecklePx = 40; }), h);
+    CHECK_EQ(mutated([](PipelineSettings& s) { s.enable = false; }), h);
 }
 
 TEST(settings, rawMatteHashIgnoresRefinementControls) {
-    // The point of splitting the two hashes: scrubbing a feather slider must stay a cache hit for
-    // the expensive segmentation stage.
+    // Post-inference controls can change without rerunning the expensive segmentation stage.
     const PipelineSettings base;
     PipelineSettings s = base;
+    s.despecklePx = 23;
+    s.processingMode = ProcessingMode::LargestSubjectOnly;
     s.edgeFeather += 3.0f;
     s.edgeExpansion += 2.0f;
     s.edgeSmoothing += 5.0f;
@@ -173,15 +176,14 @@ TEST(settings, refinementHashSeedsFromTheRawHash) {
     PipelineSettings b = a;
     b.quality = QualityPreset::Draft256;
 
-    // A quality change alters the raw matte, so it must also invalidate any temporal state built on
-    // top of it - which it does, because refinementHash is seeded from rawMatteHash.
+    // Refinement hashes are seeded from the raw hash, so changing a raw-matte input changes both.
     CHECK(a.rawMatteHash() != b.rawMatteHash());
     CHECK(a.refinementHash() != b.refinementHash());
 }
 
 TEST(settings, enumNamesAreDistinctAndNonNull) {
     const char* qualities[] = {
-        qualityName(QualityPreset::Draft256),   qualityName(QualityPreset::Fast384),
+        qualityName(QualityPreset::Draft256),    qualityName(QualityPreset::Fast384),
         qualityName(QualityPreset::Balanced512), qualityName(QualityPreset::High768),
         qualityName(QualityPreset::Maximum1024),
     };

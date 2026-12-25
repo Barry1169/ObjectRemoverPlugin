@@ -6,6 +6,7 @@
 #include "core/FrameContext.h"
 #include "core/PipelineSettings.h"
 #include "matte/Matte.h"
+#include "matte/MatteRefinement.h"
 #include "matte/PlaceholderMatte.h"
 #include "util/Status.h"
 
@@ -16,9 +17,9 @@ namespace aibgr {
 
 /// Abstract producer of a raw alpha matte.
 ///
-/// Phase 2 ships exactly one implementation, the fallback colour key. Phase 4 adds the ONNX
-/// Runtime segmenters behind the same interface, at which point nothing else in the pipeline
-/// changes. That is the whole reason the interface exists.
+/// Model-based automatic matte sources plug in here; the built-in border-colour key remains the
+/// dependency-free fallback. Prompt-based selection is a separate MatteRefiner because it consumes
+/// user strokes as well as the image.
 class MatteSource {
 public:
     virtual ~MatteSource() = default;
@@ -69,6 +70,7 @@ public:
 
 struct PipelineStats {
     bool matteSourceRan = false;
+    bool matteCacheHit = false;
     bool usedFallbackKey = false;
     bool colourTransformed = false;
     bool matteUpscaled = false;
@@ -95,7 +97,12 @@ public:
     Pipeline& operator=(const Pipeline&) = delete;
 
     /// Non-owning. Pass nullptr to use the built-in fallback key.
-    void setMatteSource(MatteSource* source) noexcept { matteSource_ = source; }
+    void setMatteSource(MatteSource* source) noexcept {
+        if (matteSource_ != source) {
+            matteCacheValid_ = false;
+        }
+        matteSource_ = source;
+    }
     MatteSource* matteSource() const noexcept { return matteSource_; }
     void setMatteOverride(const MatteOverride* value) noexcept { matteOverride_ = value; }
     void setBrushOverride(const MatteOverride* value) noexcept { brushOverride_ = value; }
@@ -135,10 +142,20 @@ private:
     const AbortChecker* abortChecker_ = nullptr;
 
     // Grow-only scratch. Named for what they hold, not for their size.
-    FloatImage encodedFull_;   // sRGB-encoded copy, only when a colour transform is needed
-    FloatImage inferenceImg_;  // downscaled image actually handed to the matte source
-    Matte rawMatte_;           // matte source output, at matte resolution
-    Matte fullMatte_;          // refined matte, upscaled to frame resolution
+    FloatImage encodedFull_;  // sRGB-encoded copy, only when a colour transform is needed
+    FloatImage inferenceImg_; // downscaled image actually handed to the matte source
+    Matte rawMatte_;          // matte source output, at matte resolution
+    Matte rawMatteCache_;     // one-frame raw cache for rapid refinement changes
+    Matte fullMatte_;         // refined matte, upscaled to frame resolution
+    Matte bicubicMatte_;      // plain upsample used to mix edge-aware detail recovery
+    MatteRefinement refinement_;
+
+    bool matteCacheValid_ = false;
+    uint64_t cachedInputHash_ = 0;
+    uint64_t cachedSettingsHash_ = 0;
+    int cachedMatteWidth_ = 0;
+    int cachedMatteHeight_ = 0;
+    const MatteSource* cachedSource_ = nullptr;
 };
 
 } // namespace aibgr

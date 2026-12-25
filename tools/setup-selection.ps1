@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Download the official EfficientSAM-Ti split ONNX models. No existing files are overwritten.
+param([string]$InstallRoot)
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$modelDir = Join-Path $root 'models'
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ([string]::IsNullOrWhiteSpace($InstallRoot)) { $InstallRoot = $repoRoot }
+$InstallRoot = [System.IO.Path]::GetFullPath($InstallRoot)
+$modelDir = Join-Path $InstallRoot 'models'
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('aibgr-selection-' + [guid]::NewGuid())
 $files = @(
     @{ Name='efficientsam_ti_encoder.onnx'; Blob='6458f72477ae216a1bd68db41ffa14802c8d54f1'; SHA='84ED466FFCC5C1F8D08409BC34A23BB364AB2C15E402CB12D4335A42BE0E0951' },
@@ -28,8 +31,8 @@ try {
         New-Item -ItemType Directory -Force -Path $modelDir | Out-Null
         Copy-Item -LiteralPath $download -Destination $dest
     }
-    $runtime = Join-Path $root 'runtime\onnxruntime.dll'
-    if (-not (Test-Path -LiteralPath $runtime)) { Write-Warning 'ONNX Runtime is missing. Run tools\setup-ai.ps1 first.' }
+    $runtime = Join-Path $InstallRoot 'runtime\onnxruntime.dll'
+    if (-not (Test-Path -LiteralPath $runtime)) { Write-Warning 'ONNX Runtime is missing. Run tools\setup-runtime.ps1 first.' }
     Write-Host "EfficientSAM models ready in $modelDir. Restart Resolve after installing the plugin."
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

@@ -3,6 +3,7 @@
 
 #include "composite/Compositor.h"
 #include "matte/Resize.h"
+#include "util/Hash.h"
 #include "util/Log.h"
 #include "util/ScopeTimer.h"
 
@@ -62,7 +63,7 @@ bool Pipeline::aborted() const noexcept {
 }
 
 int Pipeline::resolveMatteLongEdge(const PipelineSettings& settings, int frameWidth,
-                                  int frameHeight) noexcept {
+                                   int frameHeight) noexcept {
     int cap = settings.matteResolution();
     switch (settings.processingResolution) {
     case ProcessingResolutionMode::FollowHost:
@@ -99,10 +100,15 @@ Result Pipeline::process(const FrameContext& ctx, const PipelineSettings& settin
     const int h = srcStraight.height();
     dst.resize(w, h);
 
+    // Sanitize before identity checks too: a malformed negative-infinity transparency value must
+    // fall back to the documented default, not be mistaken for the zero-transparency fast path.
+    PipelineSettings effective = settings;
+    effective.sanitise();
+
     // --- Fast paths -------------------------------------------------------
     // A thumbnail render must never touch a model: hosts generate thumbnails constantly while
     // scrubbing the effect list, and loading a 500 MB network for one is pure waste.
-    if (ctx.thumbnailRender || isPassThrough(settings) || (selectionOnly_ && !selectionRefiner_)) {
+    if (ctx.thumbnailRender || isPassThrough(effective) || (selectionOnly_ && !selectionRefiner_)) {
         copyImage(srcStraight, dst);
         stats.totalMs = total.elapsedMs();
         stats.message = ctx.thumbnailRender ? "thumbnail: pass-through" : "pass-through";
@@ -112,7 +118,6 @@ Result Pipeline::process(const FrameContext& ctx, const PipelineSettings& settin
     // --- 1. Colour encoding for inference only ----------------------------
     // The composited output is derived from srcStraight, never from this buffer, so no choice here
     // can shift the rendered colours.
-    PipelineSettings effective = settings;
     if (ctx.draftQuality && effective.quality > QualityPreset::Draft256) {
         effective.quality = QualityPreset::Draft256;
     }
@@ -151,17 +156,49 @@ Result Pipeline::process(const FrameContext& ctx, const PipelineSettings& settin
     }
 
     // --- 4. Raw matte ------------------------------------------------------
-    {
+    MatteSource* source = (matteSource_ != nullptr) ? matteSource_ : fallback_.get();
+    fallback_->setSettings({effective.fallbackKeyTolerance, effective.fallbackKeySoftness, 4});
+    rawMatte_.resize(mw, mh);
+    stats.usedFallbackKey = !selectionOnly_ && (matteSource_ == nullptr);
+
+    bool cacheAllowed = false;
+    uint64_t inputHash = 0;
+    uint64_t settingsHash = 0;
+    if (!selectionOnly_ && effective.enableMatteCache && effective.cacheSizeMB > 0) {
+        const uint64_t matteBytes = static_cast<uint64_t>(mw) * static_cast<uint64_t>(mh) *
+                                    static_cast<uint64_t>(sizeof(float));
+        const uint64_t cacheBudget = static_cast<uint64_t>(effective.cacheSizeMB) * 1024u * 1024u;
+        cacheAllowed = matteBytes > 0 && matteBytes <= cacheBudget;
+        if (cacheAllowed) {
+            inputHash =
+                HashBuilder()
+                    .i32(mw)
+                    .i32(mh)
+                    .bytes(inferenceImage->data(), inferenceImage->floatCount() * sizeof(float))
+                    .value();
+            settingsHash = effective.rawMatteHash();
+        }
+    }
+    if (!cacheAllowed) {
+        matteCacheValid_ = false;
+    }
+
+    const bool cacheHit = cacheAllowed && matteCacheValid_ && cachedInputHash_ == inputHash &&
+                          cachedSettingsHash_ == settingsHash && cachedSource_ == source &&
+                          cachedMatteWidth_ == mw && cachedMatteHeight_ == mh &&
+                          rawMatteCache_.width() == mw && rawMatteCache_.height() == mh;
+
+    if (selectionOnly_) {
+        rawMatte_.fill(0.0f);
+    } else if (cacheHit) {
+        std::memcpy(rawMatte_.data(), rawMatteCache_.data(),
+                    rawMatte_.floatCount() * sizeof(float));
+        stats.matteCacheHit = true;
+    } else {
         ScopeTimer t;
-        MatteSource* source = (matteSource_ != nullptr) ? matteSource_ : fallback_.get();
-        fallback_->setSettings({effective.fallbackKeyTolerance, effective.fallbackKeySoftness, 4});
-        rawMatte_.resize(mw, mh);
-        Result st = Result::success();
-        if (selectionOnly_) rawMatte_.fill(0.0f);
-        else st = source->acquire(*inferenceImage, rawMatte_);
+        const Result st = source->acquire(*inferenceImage, rawMatte_);
         stats.matteSourceMs = t.elapsedMs();
-        stats.matteSourceRan = !selectionOnly_;
-        stats.usedFallbackKey = !selectionOnly_ && (matteSource_ == nullptr);
+        stats.matteSourceRan = true;
         if (!st.ok()) {
             stats.message = st.toString();
             AIBGR_LOGE("matte source '%s' failed: %s", source->name(), st.message.c_str());
@@ -170,34 +207,38 @@ Result Pipeline::process(const FrameContext& ctx, const PipelineSettings& settin
             stats.totalMs = total.elapsedMs();
             return Result::success();
         }
+        if (cacheAllowed) {
+            rawMatteCache_.resize(mw, mh);
+            std::memcpy(rawMatteCache_.data(), rawMatte_.data(),
+                        rawMatte_.floatCount() * sizeof(float));
+            cachedInputHash_ = inputHash;
+            cachedSettingsHash_ = settingsHash;
+            cachedMatteWidth_ = mw;
+            cachedMatteHeight_ = mh;
+            cachedSource_ = source;
+            matteCacheValid_ = true;
+        }
     }
 
-    // --- 5. Processing mode ------------------------------------------------
-    if (!selectionOnly_ && effective.processingMode == ProcessingMode::InvertRemoveSubject) {
-        invertMatte(rawMatte_);
+    ScopeTimer refinementTimer;
+
+    // --- 5. Components, despeckle and processing mode ---------------------
+    if (!selectionOnly_) {
+        const bool largestOnly = effective.processingMode == ProcessingMode::LargestSubjectOnly;
+        refinement_.filterComponents(rawMatte_, effective.despecklePx, largestOnly);
+        if (effective.processingMode == ProcessingMode::InvertRemoveSubject) {
+            // Clean the detected subject before inverting it; otherwise every disconnected
+            // background region would be treated as a separate subject.
+            invertMatte(rawMatte_);
+        }
     }
-    // ProcessingMode::LargestSubjectOnly / AllSubjects are implemented by matte/Components in
-    // Phase 5. Until then they behave as Automatic, which is the safe default.
 
     // --- 6. Global matte bias ---------------------------------------------
     if (!selectionOnly_ && effective.shiftMatte != 0.0f) {
         shiftMatte(rawMatte_, effective.shiftMatte);
     }
-
-    // --- 7. Refinement -----------------------------------------------------
-    {
-        ScopeTimer t;
-        // Phase 5 fills this in, in this exact order (docs/02-architecture.md section 3, step 4g):
-        //   Components / despeckle (effective.despecklePx)
-        //   GuidedFilter detail transfer (effective.detailRefinement), guide = srcStraight
-        //   Morphology expansion (effective.edgeExpansion)
-        //   Feather (effective.edgeFeather)
-        //   Edge-aware smoothing (effective.edgeSmoothing)
-        //   optional ViTMatte stage 2
-        // Phase 6 inserts the temporal stabiliser here, gated on ctx.sequentialRenderStatus.
-        rawMatte_.clamp01();
-        stats.refineMs = t.elapsedMs();
-    }
+    rawMatte_.clamp01();
+    stats.refineMs += refinementTimer.lapMs();
 
     if (aborted()) {
         return Result::fail(Status::Cancelled, "aborted after segmentation");
@@ -207,13 +248,31 @@ Result Pipeline::process(const FrameContext& ctx, const PipelineSettings& settin
     Matte* finalMatte = &rawMatte_;
     if (mw != w || mh != h) {
         fullMatte_.resize(w, h);
-        resizeBicubic(rawMatte_, fullMatte_);
+        if (!selectionOnly_ && effective.detailRefinement > 0.0f) {
+            // Joint edge-aware upsampling transfers boundary detail from the source image. Mix it
+            // with bicubic output so zero is a plain upscale and 100 is the strongest edge
+            // guidance.
+            resizeEdgeAware(rawMatte_, *inferenceImage, *encoded, fullMatte_);
+            const float amount = std::clamp(effective.detailRefinement / 100.0f, 0.0f, 1.0f);
+            if (amount < 1.0f) {
+                bicubicMatte_.resize(w, h);
+                resizeBicubic(rawMatte_, bicubicMatte_);
+                for (std::size_t i = 0; i < fullMatte_.floatCount(); ++i) {
+                    fullMatte_.data()[i] =
+                        bicubicMatte_.data()[i] * (1.0f - amount) + fullMatte_.data()[i] * amount;
+                }
+            }
+        } else {
+            resizeBicubic(rawMatte_, fullMatte_);
+        }
         finalMatte = &fullMatte_;
         stats.matteUpscaled = true;
     }
 
     if (selectionRefiner_) {
-        const Result selected = selectionRefiner_->refine(*encoded, *finalMatte, effective.matteInvert);
+        // Keep refiners in canonical foreground-alpha space. The compositor applies Matte Invert
+        // once at output; forwarding it here would invert the mask twice for box selection.
+        const Result selected = selectionRefiner_->refine(*encoded, *finalMatte, false);
         if (!selected.ok()) {
             AIBGR_LOGE("guided selection: %s", selected.toString().c_str());
             if (selectionOnly_) {
@@ -225,16 +284,38 @@ Result Pipeline::process(const FrameContext& ctx, const PipelineSettings& settin
         }
     }
 
+    // Box selection returns a full-resolution matte from its own model path. Apply the component
+    // controls after it has produced a mask; the automatic path was cleaned at model resolution.
+    refinementTimer.reset();
+    if (selectionOnly_ && selectionRefiner_) {
+        if (effective.processingMode == ProcessingMode::InvertRemoveSubject) {
+            invertMatte(*finalMatte);
+        }
+        if (effective.shiftMatte != 0.0f) {
+            shiftMatte(*finalMatte, effective.shiftMatte);
+        }
+        refinement_.filterComponents(*finalMatte, effective.despecklePx,
+                                     effective.processingMode ==
+                                         ProcessingMode::LargestSubjectOnly);
+    }
+    refinement_.expand(*finalMatte, effective.edgeExpansion);
+    refinement_.feather(*finalMatte, effective.edgeFeather);
+    refinement_.smooth(*encoded, *finalMatte, effective.edgeSmoothing / 100.0f);
+    finalMatte->clamp01();
+    stats.refineMs += refinementTimer.elapsedMs();
+
     // Apply manual corrections at full resolution, so thin painted strokes are not
     // reduced to the AI model's 320-pixel input. On mismatch leave the base matte intact.
     if (matteOverride_) {
         const Result corrected = matteOverride_->apply(*finalMatte, effective.matteInvert);
-        if (!corrected.ok()) AIBGR_LOGE("guidance mask: %s", corrected.toString().c_str());
+        if (!corrected.ok())
+            AIBGR_LOGE("guidance mask: %s", corrected.toString().c_str());
     }
 
     if (brushOverride_) {
         const Result painted = brushOverride_->apply(*finalMatte, effective.matteInvert);
-        if (!painted.ok()) AIBGR_LOGE("brush correction: %s", painted.toString().c_str());
+        if (!painted.ok())
+            AIBGR_LOGE("brush correction: %s", painted.toString().c_str());
     }
 
     // --- 9. Composite ------------------------------------------------------
@@ -252,7 +333,16 @@ void Pipeline::releaseBuffers() noexcept {
     encodedFull_.release();
     inferenceImg_.release();
     rawMatte_.release();
+    rawMatteCache_.release();
     fullMatte_.release();
+    bicubicMatte_.release();
+    refinement_.release();
+    matteCacheValid_ = false;
+    cachedInputHash_ = 0;
+    cachedSettingsHash_ = 0;
+    cachedMatteWidth_ = 0;
+    cachedMatteHeight_ = 0;
+    cachedSource_ = nullptr;
 }
 
 } // namespace aibgr

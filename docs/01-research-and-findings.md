@@ -1,5 +1,10 @@
 # 01 — Research and Findings
 
+> **Historical snapshot — 2026-11-02.** Repository state, branch, toolchain, model plans, and open
+> questions below describe an earlier point in the project and are not current implementation or
+> release status. Several model/GPU/temporal recommendations were superseded. For this checkout use
+> the root README, `docs/02-architecture.md` §1.1, and `docs/05-build-install-test-windows.md`.
+
 Everything below was gathered on **2026-11-02** from the OpenFX SDK source (fetched from
 `AcademySoftwareFoundation/openfx@main`), the ONNX Runtime GitHub repository and release metadata
 (`microsoft/onnxruntime`), PyPI package metadata, and public documentation. Items that could **not**

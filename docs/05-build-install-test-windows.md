@@ -1,67 +1,98 @@
 # 05 — Windows Build, Install, Model Acquisition, and Test Recipe
 
-**Current implementation:** U2NetP AI on CPU is optional. The earlier build passed Windows inference
-and produced renders in Resolve; the new painted-mask feature still requires Windows/Resolve testing.
-The previously reported playback crashes remain unproven fixed. Back up projects, logs and the existing bundle before testing in a disposable project.
+**Current implementation:** the primary workflow is experimental EfficientSAM-Ti box selection on
+CPU (rough add/remove prompts), with optional alternate-mask detail recovery. Legacy automatic U2NetP
+CPU segmentation and a border-colour key remain available. Manual viewer brush and PNG guidance are
+also present. Edge-aware matte upsampling, speck removal/largest-component selection, matte expansion,
+feathering, and edge-aware smoothing are implemented; they are spatial refinements, not a dedicated
+hair-matting model. GPU execution and temporal stabilization remain unavailable.
 
-For the experimental in-Resolve viewer brush, see [07-viewer-brush.md](07-viewer-brush.md).
-The optional external PNG workflow is described separately in [06-guidance-mask.md](06-guidance-mask.md).
+This is a matte/compositing effect, **not inpainting**: it does not reconstruct pixels behind a
+removed object, and it does not track selections across frames. Box toolbar/detail behavior and recent
+stability changes still need validation in Windows DaVinci Resolve. Previously reported playback
+crashes are not proven fixed. Use a disposable project and back up projects, logs and the installed
+bundle before testing.
 
-## Quick start for this checkout
+> **For end users:** use the platform package instructions in [`packaging/INSTALL.md`](../packaging/INSTALL.md).
+> This document is maintainer/developer build and validation guidance; installing a published package
+> should not require Git, Visual Studio, CMake, or C++ tools. The packaging workflow is configured,
+> but Windows/macOS package builds and target Resolve behavior have not yet been verified, and no
+> verified public release package is available from this branch.
 
-Close Resolve completely. In an x64 Native Tools Command Prompt:
+## Quick start
+
+Close Resolve completely. From an x64 Native Tools Command Prompt, in the plugin checkout:
 
 ```bat
-cd /d D:\AI-Effects\ObjectRemoverPlugin-Fix
-git pull --ff-only
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-ai.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-runtime.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-selection.ps1
 tools\build-install.bat build
 ```
 
-The setup downloads the U2NetP model (~5 MB) and Microsoft CPU runtime ZIP (~78 MB), verifies their
-SHA-256 hashes and installs them under this checkout's `models` and `runtime` directories. It never
-overwrites an existing file. An existing model must match the expected hash; an existing DLL is left
-untouched and is not verified by the script. Downloads require internet; rendering is offline.
+The runtime script downloads the Microsoft CPU ONNX Runtime 1.23.2 archive (~78 MB) and verifies its
+SHA-256. The selection script downloads the official EfficientSAM-Ti encoder and decoder (~41 MB)
+and verifies both model hashes. Existing files are not overwritten; an existing runtime is left
+unchanged and is not checksum-verified. Downloading requires internet; rendering is offline.
 
-Then, with Resolve still closed, run the following **in an Administrator command prompt**:
+To install the **optional legacy U2NetP model**, run `tools\setup-ai.ps1`. That script also ensures
+the runtime is installed. U2NetP runs at a fixed 320×320 input and is not required for the box
+workflow. Its exported weights' licensing terms remain unresolved; do not redistribute or use them
+commercially unless you have independently cleared the rights.
+
+The scripts place assets in the checkout:
+
+```text
+<checkout>\runtime\onnxruntime.dll
+<checkout>\models\efficientsam_ti_encoder.onnx
+<checkout>\models\efficientsam_ti_decoder.onnx
+<checkout>\models\u2netp.onnx              (optional legacy model)
+```
+
+The supplied `build-install.bat` sets the workspace to its checkout directory. Manual CMake builds
+should also set `-DAIBGR_WORK_DIR="<checkout path>"` if you need to override that default. Moving the
+checkout after building requires a rebuild/reinstall. Model/runtime binaries are not committed.
+
+With Resolve still closed, install from an **Administrator** command prompt:
 
 ```bat
-cd /d D:\AI-Effects\ObjectRemoverPlugin-Fix
 tools\build-install.bat
 ```
 
-Start Resolve and test in a **new disposable project**. In Background Removal > Model Selection,
-choose **U2NetP (AI, CPU)**. Existing effect instances may keep **No AI model (built-in colour key)**;
-change them explicitly. Use Output Mode `Matte Only` to inspect the mask; Matte Bias changes the
-mask. Background Colour Tolerance/Softness only affect the colour key, not AI. If AI is missing,
-check both files below, close and restart Resolve, and inspect the log. If an AI model fails to load,
-the colour key is used; a per-frame inference error passes the original image through and is logged.
-Look for `AI loaded` and a non-thumbnail render with `fallback=0`; also check for any
-`matte source` errors, which cause that frame to pass through.
+The script builds, tests, stages and checks the bundle exports before installing. It replaces a
+same-named bundle, so back it up first. Then open a disposable Resolve project, add the effect, enable
+Open FX Overlay, and draw an **ADD BOX** around a subject. Use add/remove prompts, Matte Only, and the
+refinement controls to inspect the result. Missing box models or inference errors pass the source
+through and are recorded in the log. Check `log.txt` in the checkout, `%ProgramData%\AiBgRemover`, or
+`%LOCALAPPDATA%\AiBgRemover`.
 
-* `D:\AI-Effects\ObjectRemoverPlugin-Fix\models\u2netp.onnx`
-* `D:\AI-Effects\ObjectRemoverPlugin-Fix\runtime\onnxruntime.dll`
-* Preferred log: `D:\AI-Effects\ObjectRemoverPlugin-Fix\log.txt`
+A successful unit/fake-host test run does not validate Resolve playback, proxy/full-resolution
+alignment, saving/reopening projects, multiple effect instances, or final exports. Test those manually
+before relying on the plugin.
 
-The build script sets the workspace to its checkout directory, so moving the checkout requires
-rebuilding and reinstalling. If the log cannot be written there, the plugin tries
-`%ProgramData%\AiBgRemover\log.txt`, then `%LOCALAPPDATA%\AiBgRemover\log.txt`. A static
-inspector log label in an old project can be stale. The installer preserves prior bundle logs.
+## Packaged releases (maintainer status)
 
-U2NetP works on each frame independently at a fixed 320×320. CPU playback may be slow; no GPU,
-temporal stability, hair refinement or prompt-based object selection is implemented. The model may
-produce imperfect masks. The plugin uses two CPU inference threads per instance. Windows may need
-the appropriate Microsoft Visual C++ runtime for the separately downloaded ONNX Runtime DLL.
+The GitHub Actions workflow at `.github/workflows/build-ofx-packages.yml` is configured to build:
+
+- `AiBgRemover-Setup-Windows-x64.exe` with Inno Setup;
+- `AiBgRemover-Linux-x86_64.tar.gz` with the user-level install helper; and
+- `AiBgRemover-macOS-universal.zip` with the universal Intel/Apple Silicon bundle.
+
+Each package includes installation guidance and the plugin license notices. Runtime and model files
+are downloaded separately, after the user reviews and accepts the model notice. A successful tagged
+workflow creates a **draft** GitHub Release with the packages attached; a maintainer must validate and
+publish it. The current branch has not yet produced those platform artifacts, and Windows/macOS
+package builds, model downloads, and in-Resolve behavior remain unverified. End-user steps are in
+[`packaging/INSTALL.md`](../packaging/INSTALL.md) and the root [README](../README.md).
 
 ## Provenance and licensing
 
-The ONNX Runtime C API header and license are included under `third_party/onnxruntime` (MIT).
-The setup script downloads the Microsoft ONNX Runtime 1.23.2 Windows CPU release (MIT) and the
-U2NetP ONNX model published by [rembg](https://github.com/danielgatis/rembg). The
-[U-2-Net source repository](https://github.com/xuebinqin/U-2-Net) uses Apache-2.0, but that alone
-does not establish licensing of these particular exported weights or their training data. Verify the
-weights' terms independently before redistribution or commercial use. The project does not bundle
-the model or DLL. Do not confuse checksum verification with a license grant.
+The project source is licensed under the MIT License in the root [`LICENSE`](../LICENSE). The ONNX
+Runtime C API header and license are included under `third_party/onnxruntime` (MIT), and the runtime
+setup script retains notices from Microsoft's release. EfficientSAM's repository is Apache-2.0, but
+verify the precise ONNX weights and applicable notices before distribution. The optional U2NetP model
+is published by [rembg](https://github.com/danielgatis/rembg); the
+[U-2-Net source repository](https://github.com/xuebinqin/U-2-Net) being Apache-2.0 does not establish
+licensing of those particular exported weights or training data. A checksum is not a license grant.
 
 ## Older detailed build notes
 
@@ -201,8 +232,8 @@ older checkout compiles and simply loses the corresponding convenience:
 | `kOfxImageEffectPropThumbnailRender` | 1.5 | A render is never recognised as a thumbnail render, so thumbnails cost a full inference instead of taking the fast path |
 | `kOfxStatUnlicensed` | after 1.4 | One entry missing from a diagnostic name table |
 
-The build is verified against both current `main` and `OFX_Release_1_4_TAG`; 116 checks pass and the
-export table is identical in both cases.
+The current Linux build used headers downloaded from the OpenFX repository's `main` branch. This run
+did not test `OFX_Release_1_4_TAG`; see §6 for the exact build and test results.
 
 **One thing that is not version-tolerant by accident.** `ofxCore.h` only marks the entry points
 `__declspec(dllexport)` when a platform macro it recognises is set, and which macro that is changed
@@ -243,9 +274,11 @@ until the macro was introduced. Keep it.
    C:\Program Files\Common Files\OFX\Plugins\
    ```
    Administrator permission is required. Create the `Plugins` folder if it does not exist.
-3. Use `tools\setup-ai.ps1` to install the supported CPU runtime and model into the checkout (§4–5).
-5. Start Resolve → **Effects → OpenFX → AI Matting → AI Background Remover**.
-6. Confirm it is listed and enabled in **Preferences → System → Video Plugins**.
+3. For the current box workflow, use `tools\setup-runtime.ps1` and
+   `tools\setup-selection.ps1` (§4–5). Use `tools\setup-ai.ps1` only if you also want the optional
+   legacy U2NetP model.
+4. Start Resolve → **Effects → OpenFX → AI Matting → AI Background Remover**.
+5. Confirm it is listed and enabled in **Preferences → System → Video Plugins**.
 
 **If it does not appear:**
 
@@ -269,7 +302,8 @@ pass through rather than fail (doc 03 §D9), but this is the recovery path if an
 
 ## 4–5. Runtime and model acquisition
 
-Use `tools\setup-ai.ps1` as described in the quick start above. Other execution providers and other
+For the current box workflow, use `tools\setup-runtime.ps1` and `tools\setup-selection.ps1`. The
+optional `tools\setup-ai.ps1` additionally installs legacy U2NetP. GPU execution providers and other
 models discussed in older planning documents are **not implemented** in this build.
 
 ## 6. Running the tests
@@ -286,15 +320,18 @@ build\aibgr_tests.exe
 build\aibgr_tests.exe premultiply
 ```
 
-**Actually measured in this environment** (GCC 12.2, Linux x64 — the same source builds under MSVC):
+**Verified for this checkout in this sandbox:** GCC 12.2/Linux built the plugin and both test targets
+against OpenFX SDK headers; `aibgr_tests` passed **143 tests**, `aibgr_ofx_tests` passed **22 tests**,
+and CTest passed **2/2**. The same two targets passed with AddressSanitizer + UBSan enabled. The Linux
+`.ofx` export table contained both required OFX entry points. This does not establish MSVC
+compatibility, Windows model loading, real-model inference, or behavior inside Resolve.
 
-```
-116 test(s) run, 0 check(s) failed
-```
-
-This earlier result predates the AI implementation; the AI code has since also been tested with
-AddressSanitizer and UndefinedBehaviorSanitizer on Linux. Sanitizers do not establish Windows or
-Resolve compatibility:
+A separate `-O2` microbenchmark of `MatteRefinement::smooth` on 1920×1080 synthetic mattes compared
+a full 3×3 alpha-boundary scan with the current cardinal-first check and diagonal fallback; both use
+the same 3×3 RGB-guided bilateral kernel at detected boundaries. Across five timed runs after two
+warm-ups, the sparse silhouette case improved from **37.7 ms to 26.3 ms (1.43×)**; a dense-boundary
+case improved from **191.9 ms to 158.7 ms (1.21×)**. This isolates one refinement operation and
+excludes inference, compositing, Resolve and host I/O; it is not an end-to-end playback claim.
 
 ```bat
 cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DOFX_SANITIZERS=ON ^
@@ -318,16 +355,19 @@ What the suites cover, mapped to the acceptance criteria in §9 of the brief:
 | `test_premultiply` | "No unintended black backgrounds"; zero-alpha recovers as black, not as a bright halo |
 | `test_colorspace` | **"No colour shifts"** — display-referred is an exact no-op, and the transform never reaches the output |
 | `test_float_image`, `test_matte` | "Avoid per-frame allocations"; grow-only capacity is asserted across a 50-frame loop |
+| `test_matte_refinement` | Components/despeckle, largest-subject filtering, expansion/contraction, feathering, guide-edge protection and diagonal-boundary smoothing |
 | `test_resize` | "Preserve fine detail"; bicubic stays inside [0,1] on a step edge, area downscale conserves the mean |
 | `test_compositor` | Correct alpha in all four output modes; pass-through output is bit-identical |
 | `test_placeholder_matte` | "Correct behaviour when models are unavailable" |
 | `test_pipeline` | End-to-end: disabled = exact copy, thumbnails never run the model, abort cancels, a failing model degrades to pass-through and still succeeds, odd and non-square resolutions |
 | `test_pipeline_settings` | Defaults actually do the job; NaN and infinity survive `sanitise()` |
 
-### 6.2 Not built yet
+### 6.2 Standalone tools not built
 
-These are in the plan (doc 04) but do not exist in the repository, so the commands below are
-aspirational until the phase that produces them lands. Do not expect them to run.
+The separate standalone host that dynamically loads the `.ofx` and an inference benchmark are not
+present, so the commands below are aspirational and do not run. The repository does have
+`aibgr_ofx_tests`, a fake-host test target with 22 checks; it links the plugin sources into the test
+executable and does not load or exercise the built `.ofx` module inside Resolve.
 
 ```bat
 :: headless OFX host harness (Phase 2 follow-up): loads the real .ofx, feeds synthetic frames
@@ -338,10 +378,9 @@ build\bench\bench.exe --model "%ProgramData%\AiBgRemover\models\birefnet_lite_51
                       --eps cpu,dml,cuda --res 384,512,768,1024 --frames 20 --report bench.md
 ```
 
-The SDK's own `HostSupport` test host cannot be used for the harness: it links `expat::expat`
-publicly, and no expat development headers are assumed on your machine. The harness will call
-`OfxSetHost` / `OfxGetNumberOfPlugins` / `OfxGetPlugin` directly, which is also a closer match to
-what Resolve does (doc 03 §D10).
+The SDK's `HostSupport` test host is not part of this build; a standalone dynamic host would need a
+separate implementation and dependency review. The current fake-host tests are useful for targeted
+stability behavior, but they do not prove that Resolve can load the binary or execute a full frame.
 
 ---
 
@@ -350,16 +389,21 @@ what Resolve does (doc 03 §D10).
 These are **tests to perform**, not claims about results. Use a disposable project and stop if
 Resolve crashes; share the plugin log and Resolve crash report.
 
-1. With AI files installed, select U2NetP, render a frame, and inspect Matte Only. Confirm the log
-   says `AI loaded` and the render reports `fallback=0` without a matte-source error.
-2. Adjust Matte Bias and output mode; compare against the colour-key-only tolerance and softness.
-3. Test scrubbing, playback, two effect instances and a short export, watching for crashes or stalls.
-4. Test a missing or corrupt model/runtime separately with Resolve closed before changing files;
-   confirm the colour-key fallback and explanatory log. Restore the files afterwards.
-5. Reopen the project and check the selection persists. Existing key instances stay on the key.
+1. With runtime and EfficientSAM files installed, select **AI box selection**, draw an add box, inspect
+   Matte Only, and verify add/remove, undo, clear, detail recovery, and saved project state.
+2. If the optional U2NetP model is installed, select it under the legacy automatic model control and
+   confirm the log reports `AI loaded`; otherwise verify the built-in colour-key path separately.
+3. In box mode, adjust despeckle, largest-subject mode, matte bias, expansion, feather, smoothing,
+   invert, and output mode. The legacy automatic matte resolution and upsampling-detail controls are
+   scoped to the automatic/key path; test those separately with the optional U2NetP model or colour
+   key. Check that Clear Cache and same-frame refinement do not change the selected subject.
+4. Test scrubbing, playback, two effect instances and a short export, watching for crashes or stalls.
+5. Test missing/corrupt box model and runtime files with Resolve closed; confirm safe pass-through and
+   explanatory logs. Reopen the project and confirm saved prompts and existing colour-key instances.
 
 CPU speed, visual quality, hair detail, playback stability and every Windows-specific behavior are
-not established by Linux tests. Temporal/GPU/cache controls are not functional yet.
+not established by Linux tests. The one-frame raw-matte cache is implemented; GPU and temporal
+controls remain unavailable and are disabled in the Inspector.
 
 ---
 

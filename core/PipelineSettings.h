@@ -11,10 +11,10 @@ namespace aibgr {
 
 /// Mirrors the `outputMode` inspector choice. See docs/02-architecture.md section 8, tab 3.
 enum class OutputMode : uint8_t {
-    Composite = 0,    ///< original subject over transparency
-    ForegroundOnly,   ///< subject premultiplied, background zeroed
-    BackgroundOnly,   ///< the removed background, subject hole governed by backgroundTransparency
-    MatteOnly,        ///< the alpha as a greyscale image
+    Composite = 0,  ///< original subject over transparency
+    ForegroundOnly, ///< subject premultiplied, background zeroed
+    BackgroundOnly, ///< the removed background, subject hole governed by backgroundTransparency
+    MatteOnly,      ///< the alpha as a greyscale image
 };
 
 /// Mirrors `processingMode`.
@@ -59,8 +59,8 @@ const char* gpuBackendName(GpuBackend b) noexcept;
 
 /// Mirrors `model`. Populated at describe time from the models actually found on disk.
 enum class ModelId : uint8_t {
-    None = 0,   ///< no model: fall back to the built-in colour key
-    Auto,       ///< best available
+    None = 0, ///< no model: fall back to the built-in colour key
+    Auto,     ///< best available
     BirefNetLite,
     BirefNetGeneral,
     BirefNetPortrait,
@@ -110,8 +110,8 @@ struct PipelineSettings {
     int intraOpThreads = 0;
 
     // --- Temporal (Video) ---
-    float temporalStrength = 0.35f;  // 0..1
-    float motionSensitivity = 0.5f;  // 0..1
+    float temporalStrength = 0.35f; // 0..1
+    float motionSensitivity = 0.5f; // 0..1
 
     // --- Diagnostics / fallback ---
     /// Tolerance of the built-in border-colour key used when no AI model is available. Exposed
@@ -120,7 +120,7 @@ struct PipelineSettings {
     float fallbackKeyTolerance = 0.25f; // 0..1
     float fallbackKeySoftness = 0.08f;  // 0..1
 
-    /// Long edge of the matte the segmentation stage should produce.
+    /// Long-edge cap for the legacy automatic/key matte path. Box selection has a separate cap.
     int matteResolution() const noexcept { return qualityResolution(quality); }
 
     /// Clamp every value into its documented range. Called once per render so a malformed
@@ -129,7 +129,8 @@ struct PipelineSettings {
 
     /// Hash of the subset that changes the RAW segmented matte (cache key).
     uint64_t rawMatteHash() const noexcept;
-    /// Hash of the subset that changes the REFINED matte (temporal-state validity).
+    /// Hash of raw plus post-inference controls, including reserved temporal values. Not used by
+    /// the current render path because this build has no temporal-state cache.
     uint64_t refinementHash() const noexcept;
 };
 

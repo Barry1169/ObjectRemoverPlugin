@@ -10,11 +10,11 @@
 
 #include "aibgr/PluginIdentity.h"
 #include "composite/Compositor.h"
+#include "plugin/BrushOverlay.h"
 #include "plugin/HostBridge.h"
 #include "plugin/ParamDefs.h"
 #include "plugin/ParamValues.h"
 #include "plugin/PluginPaths.h"
-#include "plugin/BrushOverlay.h"
 #include "util/Log.h"
 #include "util/Paths.h"
 
@@ -184,18 +184,17 @@ void PluginInstance::clearCache() {
 }
 
 void PluginInstance::resetTemporalState() {
-    // Phase 6 gives this a real stabiliser to reset. Until then it drops the buffers that would
-    // have held the recurrent state, which is the same observable effect.
-    std::lock_guard<std::mutex> lock(scratchMutex_);
-    pipeline_->releaseBuffers();
-    lastRenderedTime_ = -1e18;
-    AIBGR_LOGI("Reset Temporal pressed on instance %p", static_cast<const void*>(effect_));
+    // The temporal control is preserved for project compatibility but disabled because this build
+    // has no frame-to-frame stabilizer. Do not evict the useful matte cache if invoked by an older
+    // project or host.
+    AIBGR_LOGI("Reset Temporal requested, but temporal stabilization is unavailable in this build");
 }
 
 void PluginInstance::preloadModel() {
     // Defer external library initialization until the next render.
     std::lock_guard<std::mutex> lock(scratchMutex_);
-    aiLoadAttempted_ = false; boxLoadAttempted_ = false;
+    aiLoadAttempted_ = false;
+    boxLoadAttempted_ = false;
     AIBGR_LOGI("AI load retry requested; next render will initialize the model");
 }
 
@@ -269,10 +268,10 @@ void PluginInstance::beginSequenceRender(OfxPropertySetHandle inArgs) {
                probe.draftQuality ? 1 : 0, probe.renderScaleX, probe.renderScaleY);
 
     if (probe.sequentialRenderStatus) {
-        // The host has promised strict frame order, so Phase 6's EMA may accumulate state.
-        AIBGR_LOGI("host granted sequential rendering; temporal stabilisation is permitted");
+        AIBGR_LOGI(
+            "host granted sequential rendering; temporal controls remain inactive in this build");
     } else if (HostBridge::instance().caps().sequentialRender == 0) {
-        AIBGR_LOGI("host advertises sequentialRender=0; temporal stabilisation will stay off");
+        AIBGR_LOGI("host advertises sequentialRender=0; no temporal state is used");
     }
 }
 
@@ -429,18 +428,24 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
     }
 
     if (haveSource && srcInfo.valid()) {
-        if (srcInfo.pixelAspectRatio > 0) ctx.pixelAspectX = srcInfo.pixelAspectRatio;
+        if (srcInfo.pixelAspectRatio > 0)
+            ctx.pixelAspectX = srcInfo.pixelAspectRatio;
         const bool unpremult = (srcInfo.premultiplication == OfxPremult::Premultiplied);
         const Result read = readImageToFloat(srcInfo, window, srcFloat_, unpremult);
         if (!read.ok()) {
             outcome = read;
         } else {
             std::vector<BrushStroke> strokes;
-            if (!parseBrushStrokes(brushData, strokes)) AIBGR_LOGE("invalid saved brush data; ignoring strokes");
-            const bool hasBox = std::any_of(strokes.begin(),strokes.end(),[](const BrushStroke& s){return s.box && s.keep;});
+            if (!parseBrushStrokes(brushData, strokes))
+                AIBGR_LOGE("invalid saved brush data; ignoring strokes");
+            const bool hasBox = std::any_of(strokes.begin(), strokes.end(),
+                                            [](const BrushStroke& s) { return s.box && s.keep; });
             // Ready and empty box modes must never run either the old AI or colour key.
-            if (selectionMode == 3 || (selectionMode == 2 && !hasBox)) settings.enable = false;
-            const bool useAi = selectionMode != 2 && selectionMode != 3 && settings.model == ModelId::SmallMatte && !isPassThrough(settings) && !ctx.thumbnailRender;
+            if (selectionMode == 3 || (selectionMode == 2 && !hasBox))
+                settings.enable = false;
+            const bool useAi = selectionMode != 2 && selectionMode != 3 &&
+                               settings.model == ModelId::SmallMatte && !isPassThrough(settings) &&
+                               !ctx.thumbnailRender;
             if (useAi && !aiSegmenter_ && !aiLoadAttempted_) {
                 aiLoadAttempted_ = true;
                 auto candidate = std::make_unique<U2NetSegmenter>();
@@ -456,8 +461,11 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
             bool guidanceChanged = false;
             const Result guide = guidance_.update(guidancePath, guidanceChanged);
             if (guidanceChanged && !guidancePath.empty()) {
-                if (guide.ok()) AIBGR_LOGI("guidance PNG loaded: %s", guidancePath.c_str());
-                else AIBGR_LOGE("guidance PNG ignored: %s (%s)", guidancePath.c_str(), guide.toString().c_str());
+                if (guide.ok())
+                    AIBGR_LOGI("guidance PNG loaded: %s", guidancePath.c_str());
+                else
+                    AIBGR_LOGE("guidance PNG ignored: %s (%s)", guidancePath.c_str(),
+                               guide.toString().c_str());
             }
             pipeline_->setMatteOverride(guide.ok() && guidance_.ready() ? &guidance_ : nullptr);
             pipeline_->setSelectionOnly(false);
@@ -466,18 +474,32 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
                 pipeline_->setSelectionRefiner(&selection_);
             } else if (selectionMode == 2 && hasBox) {
                 if (!boxLoadAttempted_ && !ctx.thumbnailRender && !isPassThrough(settings)) {
-                    boxLoadAttempted_=true;
-                    const auto models=joinPath(workspaceDir(),"models");
-                    const Result loaded=boxSelection_.open(aiRuntimePath(),joinPath(models,"efficientsam_ti_encoder.onnx"),joinPath(models,"efficientsam_ti_decoder.onnx"));
-                    boxLoaded_=loaded.ok();
-                    if(boxLoaded_) AIBGR_LOGI("AI box selection loaded (EfficientSAM-Ti CPU)");
-                    else AIBGR_LOGE("AI box selection unavailable: %s",loaded.toString().c_str());
+                    boxLoadAttempted_ = true;
+                    const auto models = joinPath(workspaceDir(), "models");
+                    const Result loaded = boxSelection_.open(
+                        aiRuntimePath(), joinPath(models, "efficientsam_ti_encoder.onnx"),
+                        joinPath(models, "efficientsam_ti_decoder.onnx"));
+                    boxLoaded_ = loaded.ok();
+                    if (boxLoaded_)
+                        AIBGR_LOGI("AI box selection loaded (EfficientSAM-Ti CPU)");
+                    else
+                        AIBGR_LOGE("AI box selection unavailable: %s", loaded.toString().c_str());
                 }
-                if(boxLoaded_) { boxSelection_.configure(strokes,ctx,recoverDetail != 0); pipeline_->setSelectionRefiner(&boxSelection_); pipeline_->setSelectionOnly(true); }
-                else { pipeline_->setSelectionRefiner(nullptr); settings.enable=false; }
-            } else pipeline_->setSelectionRefiner(nullptr);
+                if (boxLoaded_) {
+                    boxSelection_.configure(strokes, ctx, recoverDetail != 0);
+                    pipeline_->setSelectionRefiner(&boxSelection_);
+                    pipeline_->setSelectionOnly(true);
+                } else {
+                    pipeline_->setSelectionRefiner(nullptr);
+                    settings.enable = false;
+                }
+            } else
+                pipeline_->setSelectionRefiner(nullptr);
             brush_.configure(std::move(strokes), ctx);
-            pipeline_->setBrushOverride(brushData.empty() || selectionMode == 2 || (selectionMode == 1 && brushBehavior == 1) ? nullptr : &brush_);
+            pipeline_->setBrushOverride(brushData.empty() || selectionMode == 2 ||
+                                                (selectionMode == 1 && brushBehavior == 1)
+                                            ? nullptr
+                                            : &brush_);
             const Result proc = pipeline_->process(ctx, settings, srcFloat_, dstFloat_, lastStats_);
             if (!proc.ok()) {
                 // D9: never fail a render over a content problem. Pass the source through so the
@@ -490,7 +512,8 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
                 outcome = proc;
             }
 
-            const OfxPremult wantPremult = resolveOutputPremult(settings, srcInfo.premultiplication);
+            const OfxPremult wantPremult =
+                resolveOutputPremult(settings, srcInfo.premultiplication);
             const Result write = writeFloatToImage(dstInfo, window, dstFloat_, wantPremult);
             if (!write.ok()) {
                 outcome = write;
@@ -507,18 +530,18 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
         outcome = Result::fail(Status::NotFound, "source image unavailable");
     }
 
-    // Track frame adjacency for Phase 6. Anything other than exactly +1 frame invalidates the
-    // recurrent state, which is why the comparison is exact rather than "close enough".
+    // Retain the previous render time for diagnostics only; temporal stabilization is not active.
     const double frameDelta = (lastRenderedTime_ > -1e17) ? (time - lastRenderedTime_) : 0.0;
     lastRenderedTime_ = time;
 
     if (Log::instance().enabled(LogLevel::Info)) {
         AIBGR_LOGI("Render t=%.4f window=%s matte=%dx%d src=%.1fms refine=%.1fms comp=%.1fms "
-                   "total=%.1fms dt=%.4f seq=%d fallback=%d",
-                   time, rectToString(window).c_str(), lastStats_.matteWidth, lastStats_.matteHeight,
-                   lastStats_.matteSourceMs, lastStats_.refineMs, lastStats_.compositeMs,
-                   lastStats_.totalMs, frameDelta, ctx.sequentialRenderStatus ? 1 : 0,
-                   lastStats_.usedFallbackKey ? 1 : 0);
+                   "total=%.1fms dt=%.4f seq=%d fallback=%d cache=%d",
+                   time, rectToString(window).c_str(), lastStats_.matteWidth,
+                   lastStats_.matteHeight, lastStats_.matteSourceMs, lastStats_.refineMs,
+                   lastStats_.compositeMs, lastStats_.totalMs, frameDelta,
+                   ctx.sequentialRenderStatus ? 1 : 0, lastStats_.usedFallbackKey ? 1 : 0,
+                   lastStats_.matteCacheHit ? 1 : 0);
     }
 
     // Snapshot the decision before dropping the lock, then release host-owned images without
@@ -535,7 +558,6 @@ Result PluginInstance::render(double time, OfxPropertySetHandle inArgs) {
 
     return Result::success();
 }
-
 
 // ---------------------------------------------------------------------------
 // Describe
@@ -593,22 +615,22 @@ OfxStatus describeEffect(OfxImageEffectHandle effect) noexcept {
     // The host may not provide overlays. Advertise the legacy OFX 1.4 viewer interact only when
     // the host exposes the interact suite; existing rendering stays usable without it.
     if (bridge.caps().supportsOverlays && bridge.interact()) {
-        const OfxStatus status = bridge.props()->propSetPointer(props, kOfxImageEffectPluginPropOverlayInteractV1,
-                                                               0, reinterpret_cast<void*>(&brushOverlayMain));
-        if (status == kOfxStatOK) AIBGR_LOGI("viewer brush overlay registered (OFX interact v1)");
-        else AIBGR_LOGE("viewer brush overlay registration failed: %d", static_cast<int>(status));
+        const OfxStatus status =
+            bridge.props()->propSetPointer(props, kOfxImageEffectPluginPropOverlayInteractV1, 0,
+                                           reinterpret_cast<void*>(&brushOverlayMain));
+        if (status == kOfxStatOK)
+            AIBGR_LOGI("viewer brush overlay registered (OFX interact v1)");
+        else
+            AIBGR_LOGE("viewer brush overlay registration failed: %d", static_cast<int>(status));
     } else {
         AIBGR_LOGI("viewer brush overlay unavailable on this host");
     }
 
-    // Frame varying: with temporal stabilisation on, two renders of the same frame can differ
-    // because the recurrent state differs. Declaring this honestly is what stops the host caching
-    // a stale frame.
-    p.setInt(kOfxImageEffectFrameVarying, 0, 1);
-
-    // Value 2 = "best rendered sequentially, but still correct if not" (ofxImageEffect.h:887).
-    // Written as an int directly rather than through a boolean setter, which can only express 0/1.
-    p.setInt(kOfxImageEffectInstancePropSequentialRender, 0, 2);
+    // This build has no temporal matte state: identical source pixels, parameters and prompts
+    // produce the same output, so the host may cache frames and render them out of order.
+    p.setInt(kOfxImageEffectFrameVarying, 0, 0);
+    // Do not request sequential scheduling when no stateful temporal operation consumes it.
+    p.setInt(kOfxImageEffectInstancePropSequentialRender, 0, 0);
 
     // Filter is the context Resolve actually puts a timeline effect in; General is declared too so
     // the plugin also appears where a mask input is expected.
@@ -624,7 +646,7 @@ OfxStatus describeEffect(OfxImageEffectHandle effect) noexcept {
     p.setString(kOfxImageEffectPropSupportedPixelDepths, 3, kOfxBitDepthFloat);
 
     AIBGR_LOGI("Describe: label='%s' grouping='%s' contexts=Filter,General depths=Byte,Short,"
-               "Half,Float sequentialRender=2",
+               "Half,Float sequentialRender=0 frameVarying=0",
                AIBGR_PLUGIN_LABEL, AIBGR_PLUGIN_GROUPING);
     return kOfxStatOK;
 }

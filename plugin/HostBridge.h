@@ -87,7 +87,7 @@ struct HostCaps {
     bool supportsMultipleClipPARs = false;
 
     /// Host's own value for kOfxImageEffectInstancePropSequentialRender: 0 never, 1 always,
-    /// 2 sometimes. Temporal stabilisation is only ever enabled when this is non-zero.
+    /// 2 sometimes. Preserved for diagnostics; this build has no temporal matte state.
     int sequentialRender = 0;
 
     bool supportsStrChoice = false;
@@ -128,7 +128,9 @@ public:
     /// Called on kOfxActionLoad. Fetches suites and probes host capabilities.
     Result acquireSuites();
 
-    bool ready() const noexcept { return props_ != nullptr && effect_ != nullptr && params_ != nullptr; }
+    bool ready() const noexcept {
+        return props_ != nullptr && effect_ != nullptr && params_ != nullptr;
+    }
 
     const OfxPropertySuiteV1* props() const noexcept { return props_; }
     const OfxImageEffectSuiteV1* effect() const noexcept { return effect_; }

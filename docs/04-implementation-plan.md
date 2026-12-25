@@ -1,5 +1,11 @@
 # 04 — Implementation Plan
 
+> **Historical plan:** phase checkmarks and tasks below were written against an earlier target
+> architecture and are not a reliable statement of current feature status. Use the root README,
+> `docs/05-build-install-test-windows.md`, and `docs/02-architecture.md` §1.1 for this checkout's
+> current state. Matte refinement and a one-frame raw cache have since landed; GPU execution,
+> temporal stabilization, inpainting, and Windows/Resolve revalidation have not.
+
 Ten phases. Each has an explicit **definition of done**, and each task is marked with who can verify
 it:
 
@@ -18,23 +24,18 @@ back to me.
 | Layer | Compile here | Unit-test here | Run with real inference here | Run in Resolve |
 |---|---|---|---|---|
 | `util/`, `core/` pixel & colour math | 🟢 | 🟢 | n/a | — |
-| `matte/` refinement & temporal | 🟢 | 🟢 | n/a | — |
+| `matte/` spatial refinement | 🟢 | 🟢 (synthetic component, morphology, feather and edge-aware smoothing tests) | n/a | —; temporal stabilization is not implemented |
 | `composite/` | 🟢 | 🟢 | n/a | — |
-| `models/` discovery, registry, LRU cache | 🟢 | 🟢 (with a stub session) | — | — |
-| `inference/ort/` loader & EP policy | 🟢 | 🟢 **against a stub `onnxruntime` shared library that I write** — proves the symbol resolution, API-table versioning, CUDA/DML probing and fallback chain logic | ❌ no real ORT, no GPU | — |
-| `inference/` segmenters (pre/post-processing) | 🟢 | 🟢 (golden tensors captured from a Python reference run **by you**, or hand-computed) | ❌ | — |
-| `plugin/` OFX layer | 🟢 compiles against the real SDK headers on Linux, produces a `.ofx` with the right exports | ⚠️ only via a **hand-written** headless host that calls `OfxSetHost`/`OfxGetNumberOfPlugins`/`OfxGetPlugin`. The SDK's `HostSupport` cannot be used: it links `expat::expat` publicly. **Not built yet.** | ❌ | — |
+| `inference/` CPU ONNX Runtime paths | 🟢 | 🟢 (core tests use test doubles; no real model assets validated here) | ❌ no real-model inference in this run | — |
+| `plugin/` OFX layer | 🟢 plugin and fake-host target compile against OpenFX headers on Linux; both required exports present | 🟢 fake-host stability target: 22 tests | n/a (fake host only) | 🟡 Windows build; 🔴 Resolve validation |
 | Windows `.ofx` binary, MSVC | ❌ | ❌ | ❌ | 🟡 you |
-| DirectML / CUDA execution | ❌ | ❌ | ❌ | 🟡 you |
-| Resolve Free inspector, playback, render | ❌ | ❌ | ❌ | 🔴 you |
+| DirectML / CUDA execution | ❌ | ❌ | ❌ | Not implemented |
+| Resolve Free inspector, playback, render | ❌ | ❌ | ❌ | 🔴 manual validation required |
 
-Two enabling steps make the 🟢 column real:
-1. `pip install cmake` (the 4.4.4 wheel is available here — close to your 4.4.3).
-2. For the headless host harness only, `expat` dev headers are needed. Not installed here, but
-   libexpat is buildable from source fetched from GitHub. If that proves awkward, the harness falls
-   back to calling the plugin's exported `OfxGetPlugin`/`OfxSetHost` entry points directly with a
-   hand-written minimal host — which needs no expat at all. **The harness is a nice-to-have; the unit
-   tests are the load-bearing verification.**
+**Verification performed in this checkout:** CMake was installed from its PyPI wheel and the OpenFX
+`main` headers were downloaded for this Linux build. The plugin, core tests, and fake OFX-host tests
+all compile without the SDK's `HostSupport` library or expat. The result is a compile/test check, not a
+Windows or Resolve validation.
 
 ---
 
@@ -53,10 +54,12 @@ Two enabling steps make the 🟢 column real:
 **Done when:** the project configures and builds an empty plugin target on Linux; the probe scripts
 exist for you to run.
 
-> **Status — partly done.** 0.3, 0.4 (except `Semaphore`/`FixedPool`) and 0.5 are 🟢 **done and
-> verified**: the project configures, `aibgr_core` and the `.ofx` both build warning-free, and 116
-> unit checks pass (also clean under ASan + UBSan). **0.1 and 0.2 are not written** — they need your
-> machine, and V4/V5/V6 stay open until you run them.
+> **Current verification:** the project configured and built its core library, Linux `.ofx` module,
+> unit-test target, and fake-host target with GCC 12.2 against OpenFX headers from `main`. CTest passed
+> **2/2**; the tests reported **143 core checks and 22 fake-host checks**. The same CTest targets
+> passed with AddressSanitizer + UBSan enabled. Two unused-function warnings originate in vendored
+> `stb_image.h`; the build was not warning-free. This does not validate MSVC, Windows DLL loading, or
+> Resolve. The Windows probe scripts remain absent from this checkout.
 
 ---
 
@@ -66,8 +69,8 @@ exist for you to run.
 
 | # | Task | Verify |
 |---|---|---|
-| 1.1 | `plugin/OfxEntry.cpp` — export **`OfxGetNumberOfPlugins` and `OfxGetPlugin`** using the SDK's own `OfxExport` macro (`__declspec(dllexport)` on Windows, `visibility("default")` elsewhere). `OfxSetHost` is deliberately **not** exported — see doc 03 §D10. Note this row originally said `OfxGetPluginIDs` and "all three exports"; both were wrong. | 🟢 compiles and exports verified on Linux via `nm -D`; 🟡 `dumpbin /exports` + `/dependents` on Windows (doc 05 §2) |
-| 1.2 | Plugin factory: contexts `Filter` **and** `General` (the field guide records Resolve putting a timeline effect in `Filter`, not `General`), single input clip `Source`, output clip `Output`; declare RGBA + Byte/Short/Half/Float; `setSupportsTiles(false)`; `setSupportsMultiResolution(true)`; request sequential render **value 2 by writing `kOfxImageEffectInstancePropSequentialRender` directly** (the support library's `setSequentialRender(bool)` can only write 0/1 — doc 01 §4.4); `setOverlayInteractDescriptor` stub | 🟢 |
+| 1.1 | `plugin/OfxEntry.cpp` — export **`OfxGetNumberOfPlugins` and `OfxGetPlugin`** with the project's compiler-specific export macro. `OfxSetHost` is deliberately **not** exported — see doc 03 §D10. The SDK's `OfxExport` guard is not used because its platform macro varies between SDK revisions. | 🟢 compiles and exports verified on Linux via `nm -D`; 🟡 `dumpbin /exports` + `/dependents` on Windows (doc 05 §2) |
+| 1.2 | Plugin factory: contexts `Filter` and `General`, single `Source` input and `Output`; RGBA Byte/Short/Half/Float; tiles disabled; multi-resolution supported. The original plan requested sequential value 2 for a proposed EMA; the current build requests 0 because temporal stabilization is not implemented. | 🟢 core descriptor behavior; no temporal scheduling dependency |
 | 1.3 | **Pass-through render**: copy src→dst honouring bit depth, `rowBytes`, bounds, and `renderWindow`; null-src → transparent black; `isIdentity()` returns the source clip when `enable` is false | 🟢 via host harness: synthetic frame in, byte-identical frame out, all four bit depths |
 | 1.4 | `HostBridge` diagnostic dump on first load, reading the same host property list as the SDK's own `fetchHostDescription` (`Support/Library/ofxsImageEffect.cpp:1840-1924`): `hostName`/`versionLabel`, `APIVersionMajor.Minor`, `sequentialRender`, `supportsStrChoice`, `supportsRenderQualityDraft`, `supportsTiles`, `supportsMultipleClipDepths/PARs`, `supportsCudaRender`/`supportsCudaStream`, `maxParameters`, `maxPages`, `pageRowCount`, `pageColumnCount`, available suites. Also log the raw render in-args each call at Verbose, to see whether Resolve sets `ThumbnailRender`/`NoSpatialAwareness` (not plumbed into `RenderArguments`). | 🟢 logs; 🔴 **you read the log from Resolve** → closes **V7, V14**, and tells us whether Phase 9 is even possible |
 | 1.5 | Minimal params: `enable`, `outputMode`, plus the `Diagnostics` tab. Inspector layout adapts to the host's reported `maxPages`/page grid (fall back from Page params to nested Groups if the host cannot lay out six tabs). | 🟢 |
@@ -172,18 +175,22 @@ portrait**, and refinement slider changes are instant while model/quality change
 
 ---
 
-## Phase 6 — Temporal stability  🟢🟡🔴
+## Phase 6 — Temporal stability (deferred; not implemented)
 
-| # | Task | Verify |
+The original rows below are proposed acceptance criteria, **not completed work or test results**. This
+build has no frame-to-frame matte stabilizer; temporal Inspector parameters and the reset button are
+disabled. The plugin reads sequential-render host status for diagnostics only. Do not infer that
+requesting sequential rendering enables an EMA.
+
+| # | Proposed task | Verification still required |
 |---|---|---|
-| 6.1 | `matte/Temporal` — state struct, validity rules (arch §6), motion measure, adaptive EMA | 🟢 tests: static sequence → variance reduction; scene cut → no bleed across the cut; reverse scrub → state resets |
-| 6.2 | Wire `SequentialRenderStatus` from render args; `resetTemporal` button; frame-period derivation from `Clip::getFrameRate()` with tolerance compare | 🟢 harness drives in-order and out-of-order sequences |
-| 6.3 | Measure flicker: render a synthetic moving-subject sequence with strength 0 vs 0.35 vs 0.7 and report per-pixel temporal variance | 🟢 quantified here on synthetic data |
-| 6.4 | Real clip test | 🔴 you, on a moving-subject video clip |
+| 6.1 | `matte/Temporal` — state struct, validity rules, motion measure and adaptive EMA | Not implemented; tests required for static sequences, scene cuts and reverse scrubbing |
+| 6.2 | Gate processing on `SequentialRenderStatus`; define reset semantics and frame-period tolerance | Not implemented; in-order/out-of-order host tests required |
+| 6.3 | Measure flicker on a synthetic moving-subject sequence at several strengths | Not run; no temporal control is active |
+| 6.4 | Real clip test | Requires Resolve and a moving-subject clip |
 
-**Done when:** 🟢 measured temporal variance drops with strength on synthetic sequences **and**
-out-of-order rendering produces identical results to temporal-disabled (proving correctness);
-🔴 you confirm reduced flicker on a real clip without objectionable ghosting.
+**Deferred.** Temporal stability must not be enabled or represented as supported until the synthetic
+correctness tests and a real Resolve clip review establish that it reduces flicker without ghosting.
 
 ---
 

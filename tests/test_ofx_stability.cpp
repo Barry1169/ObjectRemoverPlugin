@@ -248,6 +248,17 @@ TEST(ofxStability, descriptorLimitsConcurrentRenders) {
     if (threading != host.effectProps.ints.end() && !threading->second.empty()) {
         CHECK_EQ(threading->second[0], 0);
     }
+    const auto frameVarying = host.effectProps.ints.find(kOfxImageEffectFrameVarying);
+    CHECK(frameVarying != host.effectProps.ints.end());
+    if (frameVarying != host.effectProps.ints.end() && !frameVarying->second.empty()) {
+        CHECK_EQ(frameVarying->second[0], 0);
+    }
+    const auto sequential =
+        host.effectProps.ints.find(kOfxImageEffectInstancePropSequentialRender);
+    CHECK(sequential != host.effectProps.ints.end());
+    if (sequential != host.effectProps.ints.end() && !sequential->second.empty()) {
+        CHECK_EQ(sequential->second[0], 0);
+    }
 }
 
 TEST(ofxStability, changingSettingsDoesNotWriteDiagnosticParameters) {

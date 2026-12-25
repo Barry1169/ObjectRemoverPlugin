@@ -1,9 +1,13 @@
 # AI Background Remover — OFX Plugin for DaVinci Resolve
 
-**Current status:** U2NetP AI segmentation runs on CPU when the optional model and ONNX Runtime
-are installed. It has been tested using real inference on Linux, including a fake OFX host. The prior AI build compiled on Windows and produced renders in Resolve. The new manual guidance
-feature has not yet been tested in Windows/Resolve; previously reported playback crashes remain
-unproven fixed. The original colour-key fallback remains available.
+**Current status:** the main workflow is experimental EfficientSAM-Ti CPU box selection; optional
+legacy U2NetP CPU segmentation and the built-in colour key remain available. Manual brush/PNG
+corrections and spatial matte refinement are implemented. GPU execution and temporal stabilization
+are not available. The latest Linux build and tests pass, but Windows/MSVC and macOS package builds
+and the recent Resolve behavior still need platform validation; previously reported playback crashes
+are not proven fixed. No verified public package release is available from this branch. End-user
+instructions are in the root [README](../README.md) and [package guide](../packaging/INSTALL.md);
+[doc 05](05-build-install-test-windows.md) is developer/build guidance.
 
 ## Experimental in-Resolve AI box selection
 
@@ -14,9 +18,10 @@ The new detail recovery and labelled toolbar still require Windows/Resolve valid
 
 ## Experimental in-Resolve viewer brush
 
-A new prototype lets the user paint direct keep/remove corrections in the Resolve viewer, without
-GIMP or a PNG. It does not yet perform GIMP-like automatic selection or tracking and has not yet
-been tested inside Resolve. See [07-viewer-brush.md](07-viewer-brush.md).
+Experimental viewer tools support direct keep/remove painting and a simple guided colour/edge
+classifier, without GIMP or a PNG. The classifier is not GIMP/GEGL foreground selection, and neither
+tool performs motion tracking. The current overlay and guided workflow have not yet been validated in
+Windows Resolve. See [07-viewer-brush.md](07-viewer-brush.md).
 
 ## Painted guidance PNG (optional alternative)
 
@@ -26,15 +31,21 @@ algorithm**, and it does not track moving objects. See the [step-by-step guide](
 
 ## Current controls and log location
 
-For the legacy automatic workflow, choose **Automatic + manual corrections** and **U2NetP (AI, CPU)** under **Automatic Model (legacy)** after installing the AI files and restarting Resolve. AI box selection uses EfficientSAM instead. Existing effects may retain **No AI model** and need to be switched manually. Matte Bias,
-invert and output controls apply to AI; Background Colour Tolerance and Softness apply only to the
-colour key. Edge refinement, GPU and temporal features are not implemented yet. AI is fixed at
-320×320, may be slow on CPU and is not expected to produce fine hair-level matting.
+For legacy automatic segmentation, select **U2NetP (AI, CPU)** under **Automatic Model (legacy)**
+after installing the optional U2NetP model and restarting Resolve. It is fixed at 320×320. The main
+AI box workflow uses EfficientSAM-Ti instead, at up to 1024 pixels on the long edge. Existing effects
+may retain the colour-key model choice and need to be changed manually. Matte Bias, invert and output
+controls apply to the matte; Background Colour Tolerance/Softness affect only the colour key. Current
+spatial refinements include edge-aware upsampling, despeckle/largest-component filtering, expansion,
+feathering and edge-aware smoothing. The one-frame raw matte cache helps when refining the same
+source image. GPU and temporal controls are disabled because those backends are not implemented.
 
-The preferred log is `D:\AI-Effects\ObjectRemoverPlugin-Fix\log.txt` when building from that
-checkout. If unavailable, the plugin tries `%ProgramData%\AiBgRemover\log.txt`, then
-`%LOCALAPPDATA%\AiBgRemover\log.txt`. Existing projects may show stale static labels. The
-installer preserves any old bundle log before replacement. See the [Windows guide](05-build-install-test-windows.md).
+A source build configured with a checkout workspace writes `log.txt` there. Packaged builds use the
+per-user `AiBgRemover` data folder: `%LOCALAPPDATA%\AiBgRemover` on Windows,
+`${XDG_DATA_HOME:-$HOME/.local/share}/AiBgRemover` on Linux, and
+`~/Library/Application Support/AiBgRemover` on macOS. The Windows plugin has `%ProgramData%` as a
+fallback when its preferred log folder is unavailable. The Inspector status is a static hint, not a
+live load status; read the log for model/inference errors. See the [package guide](../packaging/INSTALL.md).
 
 ## Stability update
 
@@ -51,11 +62,12 @@ status above take precedence over proposed features and acquisition paths.
 
 | Doc | What it answers |
 |---|---|
-| [01-research-and-findings.md](01-research-and-findings.md) | What is actually true about the target environment, the OpenFX SDK, ONNX Runtime execution providers, and the candidate AI models — including licenses. Ends with the **verification register** (V1–V14). |
-| [02-architecture.md](02-architecture.md) | The five-layer module design, source tree (§1, with §1.1 recording what is *actually built* and where it deviated from the plan), data flow, threading and memory model, OFX correctness checklist, and the full inspector parameter specification. |
-| [03-tradeoffs-and-decisions.md](03-tradeoffs-and-decisions.md) | Decision records **D1–D11**: runtime, model, resolution strategy, temporal stability, build system, the raw-C-API choice, and the output-semantics decision that a test caught. Each with the alternatives rejected and why. |
-| [04-implementation-plan.md](04-implementation-plan.md) | Phased build plan with per-phase acceptance criteria, an explicit split of **what can be verified in this sandbox** vs. **what only you can verify on Windows/Resolve**, and a status block under each completed phase. |
-| [05-build-install-test-windows.md](05-build-install-test-windows.md) | MSVC + CMake build recipe, the `dumpbin` export/dependency checks, `.ofx.bundle` layout, ONNX Runtime acquisition, model acquisition, and the test matrix — including the measured test results. |
+| [01-research-and-findings.md](01-research-and-findings.md) | Historical research and open questions. Its old model/GPU proposals are not the current workflow; check the root README and the current-status sections first. |
+| [02-architecture.md](02-architecture.md) | Historical target architecture plus §1.1's description of what is actually implemented; proposed modules are not necessarily present in this checkout. |
+| [03-tradeoffs-and-decisions.md](03-tradeoffs-and-decisions.md) | Historical decision records **D1–D11**. In particular, old BiRefNet/GPU/temporal proposals do not describe the current EfficientSAM-Ti CPU workflow. |
+| [04-implementation-plan.md](04-implementation-plan.md) | Historical phased plan, with the current Linux build/test result and explicit notes for features and host checks that remain unimplemented or unvalidated. |
+| [05-build-install-test-windows.md](05-build-install-test-windows.md) | Maintainer/developer Windows build and install guidance, Linux verification evidence, package-workflow status, and Resolve tests still to perform. |
+| [../packaging/INSTALL.md](../packaging/INSTALL.md) | End-user installation steps for the Windows installer and Linux/macOS archives; no development tools required. |
 | [reference/OpenFX_Resolve_From_Scratch.pdf](reference/OpenFX_Resolve_From_Scratch.pdf) | Your own tested field guide: a third-party raw-C-API OFX plugin loading, exposing a parameter and rendering in Resolve Free 21 on Windows 11. **D10 rests on this document**, and its two Resolve-specific gotchas are honoured in code. |
 
 Also in the repository, outside `docs/`: `packaging/THIRD_PARTY_LICENSES.txt`, which states precisely
@@ -65,19 +77,16 @@ CUDA/cuDNN DLLs the CUDA build needs are **not** open source and are not cleared
 ## Historical design proposals (not current feature status)
 
 1. **Runtime:** ONNX Runtime, loaded *dynamically at run time* (`LoadLibraryW` + `OrtGetApiBase`), with CPU support implemented. GPU execution providers remain future work.
-2. **Model:** **BiRefNet_lite (MIT)** as the quality default, with a small portrait/general model for
-   speed and low VRAM. RVM is rejected outright (GPL-3.0, incompatible with a plugin loaded into a
-   proprietary host); SAM 2 needs interactive prompts; MODNet's *weights* may be CC BY-NC-SA despite
-   Apache-2.0 code, so it is not cleared. Details in doc 03 §D3 and doc 01 §6.
-3. **Quality trick that matters most on 4 GB VRAM:** run inference at a modest matte resolution
-   (256–1024, default 512), then transfer fine detail (hair/fur) back to full resolution with a
-   **guided filter** using the original frame as guide. Cheap, separable, zero VRAM. The resampling
-   half is built and tested; the guided filter is Phase 5.
-4. **Temporal stability:** request OFX sequential rendering with
-   `kOfxImageEffectInstancePropSequentialRender = 2` — written directly as an int, because the SDK's
-   `setSequentialRender(bool)` can only express 0 or 1 — read
-   `kOfxImageEffectPropSequentialRenderStatus`, and apply a motion-aware EMA on the matte only when the
-   host really is rendering in order. The property is set and read; the EMA is Phase 6.
+2. **Model (historical proposal):** BiRefNet_lite's code is MIT-licensed, but the terms for the
+   particular published weights still require verification; the model was not adopted in this build.
+   RVM was rejected in the earlier plan; SAM 2 requires interactive prompts; MODNet's *weights* may
+   be CC BY-NC-SA despite Apache-2.0 code. Details in doc 03 §D3 and doc 01 §6.
+3. **Quality approach (historical proposal):** run inference at a modest matte resolution, then
+   transfer edge placement back to the full-resolution source. This build uses a lightweight
+   edge-aware joint upsampler; a full guided filter is not implemented.
+4. **Temporal stability (not implemented):** the plugin does not request sequential rendering and
+   reads `kOfxImageEffectPropSequentialRenderStatus` only for diagnostics. It does not apply a
+   motion-aware EMA; the temporal controls are disabled. See the deferred status in doc 04 Phase 6.
 5. **Raw OFX C API, not the SDK's C++ support library** (doc 03 §D10). Your field guide proves that
    route works on the exact target machine; the support library is untested there, throws across the
    host boundary, and drags in a public expat dependency through `HostSupport`.
@@ -89,38 +98,32 @@ CUDA/cuDNN DLLs the CUDA build needs are **not** open source and are not cleared
 
 ## Verification register
 
-The full list is [doc 01 §7](01-research-and-findings.md) — fourteen items, V1 to V14.
+The full V1–V14 list in [doc 01 §7](01-research-and-findings.md) records the original project
+questions. Several entries about BiRefNet, GPU providers and earlier phases are superseded by the
+current CPU EfficientSAM-Ti workflow; treat that register as historical, not a release checklist.
 
-**Closed:**
+**Previously observed, not revalidated by this Linux build:**
 
-- **V1 — Does Resolve Free 21.1 load third-party OFX plugins?** **Yes.** You confirmed it, and your
-  field guide records it working. This was the project-blocking question and it is answered.
+- **V1 — Does Resolve Free 21.1 load third-party OFX plugins?** The project owner reported an earlier
+  successful load, and the field guide records it. This does not verify the current plugin revision.
 
-**Instrument built, awaiting one run inside Resolve:**
+**Still requires Windows/Resolve validation:**
 
-- **V7 — Which OFX API version does Resolve implement, and which host properties does it advertise?**
-  `HostBridge::acquireSuites()` reads the same host property list as the SDK's own
-  `fetchHostDescription` and writes it to the log on load. Set **Diagnostics → Log Level = Verbose**
-  and read the `host:` lines. Every one of those properties is guarded with a fallback regardless, so
-  a host that omits one degrades rather than fails.
+- Current plugin load, host capabilities, model loading, viewer overlay and box prompts.
+- Playback, scrubbing, proxy/full-resolution alignment, multiple instances, project save/reopen and
+  export stability. Previously reported crashes are not proven fixed.
 
-**Still open, and still your call:**
+**Release questions that remain:**
 
-- **V2 — Which ONNX Runtime variant to standardise on first?** DirectML is the lowest-friction GPU
-  path but is frozen at ORT 1.24.4 and in maintenance mode; CUDA is likely fastest on an RTX 2050 but
-  needs 1.5–3 GB of cuDNN 9 + CUDA runtime DLLs against a 4 GB card, and those DLLs are **not**
-  redistributable under an open-source licence. The plan defaults to CPU → DirectML → CUDA and picks
-  the shipping default from a Phase 3 benchmark on your machine.
-- **V3 — Plugin identity.** Currently `com.hirdesh1729.aibgremover`, label "AI Background Remover",
-  grouping "AI Matting", all overridable at configure time (`-DOFX_PLUGIN_ID_PREFIX=…`). **The unique
-  ID is permanent** — a saved Resolve project references the plugin by that string, so changing it
-  later orphans existing projects. Worth settling before the first install.
-- **V6 — Free disk space.** Your `Get-Volume` output was truncated. Matters because the CUDA path
-  alone needs several GB.
-- **V9 — Repository name vs. function.** `ObjectRemoverPlugin` implies inpainting; the brief is
-  background removal. Naming only, but it shows up in the bundle ID.
-- **V10–V13 —** model weight licences, the chosen export's real tensor signature, and measured
-  EP × model × resolution latency and VRAM on your card. All Phase 3.
+- **CPU runtime/model assets:** setup paths and checksums are documented; real inference was not
+  exercised in the Linux build. Confirm the exact EfficientSAM ONNX weights' provenance and terms
+  before distributing them. U2NetP export weight terms are unresolved and it is optional.
+- **Plugin identity:** defaults are `com.hirdesh1729.aibgremover`, `AI Background Remover`, and
+  `AI Matting`; inspect before release. The unique ID should not be changed after projects use it.
+- **Repository naming:** `ObjectRemoverPlugin` may imply inpainting, which this project does not do.
+  This is a naming decision, not a scope expansion.
+
+GPU execution, temporal stabilization and true inpainting are outside the current implementation.
 
 ## Building it yourself
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #include "core/FloatImage.h"
 #include "core/FrameContext.h"
@@ -100,11 +101,62 @@ public:
     float centreA = -1.0f;
 };
 
+class CountingMatteSource final : public MatteSource {
+public:
+    Result acquire(const FloatImage& image, Matte& out) override {
+        ++calls;
+        out.resize(image.width(), image.height());
+        out.fill(0.5f);
+        return Result::success();
+    }
+    const char* name() const noexcept override { return "CountingMatteSource"; }
+    int calls = 0;
+};
+
+class TwoIslandMatteSource final : public MatteSource {
+public:
+    Result acquire(const FloatImage& image, Matte& out) override {
+        out.resize(image.width(), image.height());
+        out.clear();
+        const int x0 = image.width() / 4;
+        const int y0 = image.height() / 4;
+        const int x1 = std::max(x0 + 1, image.width() / 2);
+        const int y1 = std::max(y0 + 1, image.height() / 2);
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x)
+                out.at(x, y) = 1.0f;
+        }
+        for (int y = 1; y < std::min(image.height(), 5); ++y) {
+            for (int x = 1; x < std::min(image.width(), 5); ++x)
+                out.at(x, y) = 1.0f;
+        }
+        return Result::success();
+    }
+    const char* name() const noexcept override { return "TwoIslandMatteSource"; }
+};
+
+class ConstantSelectionRefiner final : public MatteRefiner {
+public:
+    explicit ConstantSelectionRefiner(float value) : value_(value) {}
+    Result refine(const FloatImage&, Matte& matte, bool inverted) override {
+        ++calls;
+        sawInverted = inverted;
+        matte.fill(value_);
+        return Result::success();
+    }
+
+    int calls = 0;
+    bool sawInverted = true;
+
+private:
+    float value_;
+};
+
 } // namespace
 
 TEST(pipeline, disabledIsAnExactCopy) {
-    // The strongest form of "no colour shift": with the effect off, every float in the output buffer
-    // must equal the corresponding float in the input buffer.
+    // The strongest form of "no colour shift": with the effect off, every float in the output
+    // buffer must equal the corresponding float in the input buffer.
     const int w = 48;
     const int h = 36;
     FloatImage src = makeFrame(w, h);
@@ -408,6 +460,139 @@ TEST(pipeline, processingResolutionCapsTheMatte) {
     CHECK_EQ(std::max(spy.sawWidth, spy.sawHeight), 1024);
 }
 
+TEST(pipeline, rawMatteCacheSkipsInferenceWhenOnlyRefinementChanges) {
+    const int w = 64;
+    const int h = 64;
+    FloatImage src = makeFrame(w, h);
+    FloatImage dst;
+    Pipeline pipeline;
+    CountingMatteSource source;
+    pipeline.setMatteSource(&source);
+
+    PipelineSettings settings;
+    settings.inputColorSpace = ColorSpaceAssumption::DisplayReferred;
+    settings.outputMode = OutputMode::MatteOnly;
+    settings.edgeFeather = 0.0f;
+    settings.edgeSmoothing = 0.0f;
+    settings.edgeExpansion = 0.0f;
+    settings.despecklePx = 0;
+    FrameContext ctx = makeContext(w, h);
+    PipelineStats stats;
+
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(source.calls, 1);
+    CHECK(stats.matteSourceRan);
+    CHECK(!stats.matteCacheHit);
+
+    settings.edgeFeather = 3.0f;
+    settings.detailRefinement = 25.0f;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(source.calls, 1);
+    CHECK(stats.matteCacheHit);
+    CHECK(!stats.matteSourceRan);
+
+    // A pixel change invalidates the one-frame cache even when all settings are unchanged.
+    src.pixel(0, 0)[0] += 0.01f;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(source.calls, 2);
+    CHECK(!stats.matteCacheHit);
+
+    settings.enableMatteCache = false;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(source.calls, 3);
+    CHECK(!stats.matteCacheHit);
+}
+
+TEST(pipeline, matteComponentControlsRemoveSpecksAndKeepLargestSubject) {
+    const int w = 64;
+    const int h = 64;
+    FloatImage src = makeFrame(w, h);
+    FloatImage dst;
+    Pipeline pipeline;
+    TwoIslandMatteSource source;
+    pipeline.setMatteSource(&source);
+
+    PipelineSettings settings;
+    settings.inputColorSpace = ColorSpaceAssumption::DisplayReferred;
+    settings.outputMode = OutputMode::MatteOnly;
+    settings.detailRefinement = 0.0f;
+    settings.edgeFeather = 0.0f;
+    settings.edgeExpansion = 0.0f;
+    settings.edgeSmoothing = 0.0f;
+    settings.despecklePx = 20;
+    FrameContext ctx = makeContext(w, h);
+    PipelineStats stats;
+
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_NEAR(dst.pixel(2, 2)[0], 0.0f, 0.0);
+    CHECK_NEAR(dst.pixel(20, 20)[0], 1.0f, 0.0);
+
+    settings.despecklePx = 0;
+    settings.processingMode = ProcessingMode::LargestSubjectOnly;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_NEAR(dst.pixel(2, 2)[0], 0.0f, 0.0);
+    CHECK_NEAR(dst.pixel(20, 20)[0], 1.0f, 0.0);
+}
+
+TEST(pipeline, selectionControlsPreserveForegroundPolarityAndApplyOnce) {
+    const int w = 48;
+    const int h = 48;
+    FloatImage src = makeFrame(w, h);
+    FloatImage dst;
+    Pipeline pipeline;
+    ConstantSelectionRefiner refiner(0.75f);
+    pipeline.setSelectionRefiner(&refiner);
+    pipeline.setSelectionOnly(true);
+
+    PipelineSettings settings;
+    settings.inputColorSpace = ColorSpaceAssumption::DisplayReferred;
+    settings.outputMode = OutputMode::MatteOnly;
+    settings.edgeFeather = 0.0f;
+    settings.edgeExpansion = 0.0f;
+    settings.edgeSmoothing = 0.0f;
+    FrameContext ctx = makeContext(w, h);
+    PipelineStats stats;
+
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK(!refiner.sawInverted);
+    CHECK_NEAR(dst.pixel(10, 10)[0], 0.75f, 1.0e-6f);
+
+    settings.matteInvert = true;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK(!refiner.sawInverted);
+    CHECK_NEAR(dst.pixel(10, 10)[0], 0.25f, 1.0e-6f);
+
+    settings.matteInvert = false;
+    settings.processingMode = ProcessingMode::InvertRemoveSubject;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_NEAR(dst.pixel(10, 10)[0], 0.25f, 1.0e-6f);
+
+    settings.processingMode = ProcessingMode::Automatic;
+    settings.shiftMatte = 0.10f;
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_NEAR(dst.pixel(10, 10)[0], 0.85f, 1.0e-6f);
+}
+
+TEST(pipeline, sanitisesBeforePassThroughFastPath) {
+    const int w = 48;
+    const int h = 48;
+    FloatImage src = makeFrame(w, h);
+    FloatImage dst;
+    Pipeline pipeline;
+    CountingMatteSource source;
+    pipeline.setMatteSource(&source);
+
+    PipelineSettings settings;
+    settings.inputColorSpace = ColorSpaceAssumption::DisplayReferred;
+    settings.backgroundTransparency = -std::numeric_limits<float>::infinity();
+    FrameContext ctx = makeContext(w, h);
+    PipelineStats stats;
+
+    CHECK(pipeline.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(source.calls, 1);
+    CHECK(stats.matteSourceRan);
+}
+
 TEST(pipeline, abortCancels) {
     const int w = 64;
     const int h = 64;
@@ -505,9 +690,8 @@ TEST(pipeline, nonSquareAndOddSizesWork) {
             for (int x = 0; x < w; ++x) {
                 const float* d = dst.pixel(x, y);
                 for (int c = 0; c < 4; ++c) {
-                    CHECK_MSG(std::isfinite(d[c]),
-                              "non-finite output at " + std::to_string(w) + "x" +
-                                  std::to_string(h));
+                    CHECK_MSG(std::isfinite(d[c]), "non-finite output at " + std::to_string(w) +
+                                                       "x" + std::to_string(h));
                 }
             }
         }
@@ -595,20 +779,35 @@ TEST(pipeline, boxOnlyNeverRunsBaseAndFailurePassesSourceThrough) {
         bool fail = false;
         Result refine(const FloatImage&, Matte& matte, bool) override {
             matte.fill(0.75f);
-            return fail ? Result::fail(Status::BackendError, "simulated selector failure") : Result::success();
+            return fail ? Result::fail(Status::BackendError, "simulated selector failure")
+                        : Result::success();
         }
     } refiner;
-    auto src=makeFrame(48,36); FloatImage dst; Pipeline pipe; PipelineSettings settings;
-    settings.inputColorSpace=ColorSpaceAssumption::DisplayReferred;
-    SpyMatteSource spy; pipe.setMatteSource(&spy); pipe.setSelectionRefiner(&refiner); pipe.setSelectionOnly(true);
-    PipelineStats stats; auto ctx=makeContext(48,36);
-    CHECK(pipe.process(ctx,settings,src,dst,stats).ok());
-    CHECK_EQ(spy.sawWidth,0); CHECK(!stats.matteSourceRan); CHECK_NEAR(dst.pixel(20,20)[3],0.75,1e-6);
-    refiner.fail=true; CHECK(pipe.process(ctx,settings,src,dst,stats).ok());
-    CHECK_EQ(spy.sawWidth,0); CHECK_EQ(stats.message,std::string("selection failed: pass-through"));
-    CHECK_EQ(dst.floatCount(),src.floatCount());
-    for(size_t i=0;i<src.floatCount();++i) CHECK_NEAR(dst.data()[i],src.data()[i],1e-6);
+    auto src = makeFrame(48, 36);
+    FloatImage dst;
+    Pipeline pipe;
+    PipelineSettings settings;
+    settings.inputColorSpace = ColorSpaceAssumption::DisplayReferred;
+    SpyMatteSource spy;
+    pipe.setMatteSource(&spy);
+    pipe.setSelectionRefiner(&refiner);
+    pipe.setSelectionOnly(true);
+    PipelineStats stats;
+    auto ctx = makeContext(48, 36);
+    CHECK(pipe.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(spy.sawWidth, 0);
+    CHECK(!stats.matteSourceRan);
+    CHECK_NEAR(dst.pixel(20, 20)[3], 0.75, 1e-6);
+    refiner.fail = true;
+    CHECK(pipe.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(spy.sawWidth, 0);
+    CHECK_EQ(stats.message, std::string("selection failed: pass-through"));
+    CHECK_EQ(dst.floatCount(), src.floatCount());
+    for (size_t i = 0; i < src.floatCount(); ++i)
+        CHECK_NEAR(dst.data()[i], src.data()[i], 1e-6);
     pipe.setSelectionRefiner(nullptr);
-    CHECK(pipe.process(ctx,settings,src,dst,stats).ok()); CHECK_EQ(spy.sawWidth,0);
-    for(size_t i=0;i<src.floatCount();++i) CHECK_NEAR(dst.data()[i],src.data()[i],1e-6);
+    CHECK(pipe.process(ctx, settings, src, dst, stats).ok());
+    CHECK_EQ(spy.sawWidth, 0);
+    for (size_t i = 0; i < src.floatCount(); ++i)
+        CHECK_NEAR(dst.data()[i], src.data()[i], 1e-6);
 }

@@ -15,6 +15,10 @@ std::wstring widen(std::string_view utf8);
 std::string narrow(std::wstring_view wide);
 #endif
 
+/// Per-user writable data root: LOCALAPPDATA on Windows, Application Support on macOS,
+/// and XDG_DATA_HOME (or ~/.local/share) on Linux.
+std::string userDataDir();
+
 /// Directory that contains the running module (the .ofx). Uses GetModuleHandleExW with
 /// FROM_ADDRESS on Windows and dladdr elsewhere, so no DllMain is required.
 /// Returns an empty string if it cannot be determined.

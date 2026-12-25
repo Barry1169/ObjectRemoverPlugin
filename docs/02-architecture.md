@@ -1,5 +1,10 @@
 # 02 — Architecture
 
+> **Design-history note:** the large architecture and source-tree proposal in this document is not a
+> literal description of this checkout. Section 1.1 lists what is actually implemented; absent modules
+> and proposed flows are not shipped. Current setup, controls and validation limits are in the root
+> README and `docs/05-build-install-test-windows.md`.
+
 Five layers, as the brief requires, with a strict dependency rule: **arrows only point downwards.**
 
 ```
@@ -127,21 +132,23 @@ Nothing here is a "one large C++ source file". The largest translation unit afte
 `plugin/BgRemoverPlugin.cpp` at about 790 lines, of which roughly 300 are the action dispatcher that
 the support library would otherwise have generated for us (D10).
 
-### 1.1 As built after Phases 1–2
+### 1.1 Current implementation status
 
-What exists in the repository now, versus what is still planned:
+The tree and pipeline above describe the target architecture. The shipped source currently contains:
 
-| Layer | Built | Still to come |
+| Area | Implemented | Not implemented in this build |
 |---|---|---|
-| `util/` | `Status.h`, `Log`, `Paths`, `Hash.h`, `ScopeTimer.h` | `FixedPool.h`, `Semaphore.h` |
-| `core/` | `Types`, `FloatImage`, `PixelConvert`, `Premultiply`, `ColorSpace`, `PipelineSettings`, `FrameContext.h`, `Pipeline` | — |
-| `matte/` | `Matte`, `Resize`, `PlaceholderMatte` | `GuidedFilter`, `Morphology`, `Feather`, `Smooth`, `Components`, `Temporal`, `MatteRefiner` (Phase 5–6) |
-| `composite/` | `Compositor` | — |
-| `plugin/` | `OfxEntry`, `HostBridge`, `ParamDefs`, `ParamValues`, `PluginPaths`, `OfxImageAdapter`, `BgRemoverPlugin` | `OverlayInteract` (Phase 8, optional) |
-| `inference/` | nothing | all of it (Phase 3–4) |
-| `models/` | nothing | all of it (Phase 3) |
-| `tools/` | nothing | all of it |
-| `tests/` | 116 checks over 8 suites, `tests/TestCase.h` harness | ORT and Resolve-level tests |
+| `util/`, `core/`, `composite/` | Host-agnostic frame pipeline, pixel conversion, premultiplication, color handling, compositing, logging, paths and hashing | — |
+| `matte/` | Matte/resampling, fallback key, connected-component cleanup, edge-aware upsampling, expansion/contraction, feathering and edge-aware smoothing | Full guided filter, distance-transform morphology, temporal stabilizer |
+| `inference/` | Dynamically loaded CPU ONNX Runtime; legacy U2NetP automatic matte; EfficientSAM-Ti encoder/decoder box selection | CUDA/DirectML providers, shared process-wide session registry |
+| `plugin/` | Raw-C-API OFX integration, Inspector mapping, viewer overlay/brush, guidance PNG, one-frame raw-matte cache per effect instance | Live model status in Inspector; real Resolve validation of the latest box/refinement changes |
+| `models/` | Model files are downloaded separately by setup scripts; the plugin uses explicit workspace paths | Model catalogue/manifest, LRU across frames/instances |
+| `tests/` | Core tests and a fake OFX-host stability suite | Windows Resolve integration, playback/export acceptance tests |
+
+The one-frame cache reuses raw inference when the same source pixels and inference settings recur; it
+is not the planned multi-frame LRU cache. GPU and temporal Inspector parameters are preserved for
+project compatibility but disabled. See the root README and Windows guide for current setup and
+feature status.
 
 Two deviations from the tree above are worth stating plainly, because both were found by writing code
 rather than by reading the plan:
@@ -156,20 +163,20 @@ rather than by reading the plan:
 
 ---
 
-## 2. Identity (needs your sign-off — V3)
+## 2. Identity (current CMake defaults)
 
-| Field | Proposal |
+| Field | Current value |
 |---|---|
-| Plugin unique ID | `net.<yourdomain>.ofx.aibgremover` — I need a prefix from you |
+| Plugin unique ID | `com.hirdesh1729.aibgremover` |
 | Displayed name | `AI Background Remover` |
 | Grouping (Resolve **Effects → OpenFX → …**) | `AI Matting` |
 | Bundle folder | `AiBgRemover.ofx.bundle` |
 | Output file | `AiBgRemover.ofx` |
 | Version | 1.0.0 |
-| Plugin description | "Automatic AI subject isolation and background removal." |
 
-OFX IDs are permanent: a saved Resolve project references the plugin by unique ID, so renaming later
-breaks old projects. Hence the ask.
+CMake permits overriding the identity at configure time. OFX IDs are effectively permanent for saved
+projects: changing the unique ID can make existing projects unable to find this effect. Review the
+current defaults before a public release, and do not change an installed ID without a migration plan.
 
 ---
 
@@ -273,58 +280,56 @@ available but we must not assume the host cooperates beyond the documented prope
 Rule: **no allocation in the steady-state render path.** All buffers are grow-only and reused; the
 only per-frame allocation permitted is inside ONNX Runtime itself.
 
-### 4.3 Error and absence policy
+### 4.3 Current error and missing-asset behavior
 
-| Condition | Behaviour |
+This table supersedes the earlier proposed execution-provider fallback policy. The current build uses
+CPU ONNX Runtime only; it does not retry on CUDA/DirectML or lower the inference resolution after an
+OOM. Setup scripts verify model downloads (and verify an existing model before leaving it in place),
+but the plugin does not independently checksum model files at render time. The runtime setup script
+leaves an existing DLL untouched and does not checksum-verify it.
+
+| Condition | Current behavior |
 |---|---|
-| `onnxruntime.dll` not found | Pass-through, log once, status param says "ONNX Runtime not found — see install guide". Plugin still loads and still appears in Resolve. |
-| Model file missing / SHA mismatch | Same as above, naming the missing file. |
-| Requested EP unavailable | Step down the chain: requested → CUDA → DML → CPU → give up (pass-through). |
-| Session creation fails | Retry once on CPU; then pass-through. |
-| CUDA OOM mid-run | Release session, evict cache, drop matte resolution one step, retry once; then pass-through. |
-| `fetchImage` returns null on dst | Return `kOfxStatErrMemory` (spec-permitted; host may purge and retry). |
-| Any unexpected internal fault | Catch at the L1 boundary — **never let a C++ exception cross into Resolve** — log, pass-through, return `kOfxStatOK`. A visible wrong frame beats a crashed Resolve. |
-| `Fail Loudly If Model Missing` (debug bool, default **off**) | Return `kOfxStatFailed` + `errorMessage()` so you can see it during development. |
+| Ready mode or AI-box mode with no valid add box | Copy the source through; neither model nor colour key runs. |
+| U2NetP/runtime unavailable in the legacy automatic mode | Log the load failure and use the built-in colour-key matte. |
+| U2NetP per-frame inference fails | Log the error and pass the source through for that render. |
+| EfficientSAM/runtime/model load or per-frame inference fails in box mode | Log the error and pass the source through; no colour-key fallback is run. |
+| CUDA/DirectML provider unavailable or GPU OOM | These providers are not implemented in the current build. |
+| Source image unavailable | Log the condition and write transparent black to the destination window. |
+| `Return Pipeline Errors to Host` is enabled | Return non-content pipeline errors to the host. Missing model and inference errors still use the safe fallback/pass-through behavior above. |
+
+The Inspector status text is a static hint, not a live model-state display; use the log for current
+load and render diagnostics.
 
 ---
 
-## 5. Why the guided filter is the key quality lever
+## 5. Detail upsampling — current implementation and earlier proposal
 
-Running BiRefNet_lite at 1024² is the "obvious" way to get hair detail, and it is exactly what a
-4 GB card cannot afford alongside Resolve. Running at 512² and bilinearly upscaling gives a soft,
-plastic edge.
+The earlier design proposed a full guided filter, but that algorithm is **not implemented** in this
+checkout. The legacy automatic/key matte path instead blends bicubic resize with a lightweight
+RGB-guided edge-aware upsampler when increasing resolution. **Automatic Matte Upsampling Detail**
+(0–100, default 60) controls that blend only on the legacy automatic/key path: 0 is bicubic-only and
+higher values strengthen image-guided edge placement. AI box selection uses its own edge-aware
+upsampling and ignores this control.
 
-A **guided filter** (He et al.) takes the low-res AI matte as *input* and the full-resolution frame
-as *guide*, and produces a full-resolution matte whose edges snap to the real luminance/colour
-gradients of the original image. Hair strands and fur that exist in the guide but were blurred away
-by downscaling are recovered. It is O(N) with a small constant, separable via box filters, runs
-comfortably on 6 CPU cores, and costs **zero VRAM**.
-
-Exposed as **Detail Refinement** (0–100, default 60): 0 = plain bicubic upscale, 100 = maximum
-detail transfer. Radius auto-derives from `srcHeight / matteHeight`. This is the difference between
-"looks like a mobile app" and "looks like a rotoscope".
+These are spatial resampling/refinement operations, not a dedicated hair-matting model. They cannot
+guarantee recovery of strands or details absent from the model output, and they do not provide motion
+tracking or temporal stabilization.
 
 ---
 
-## 6. Temporal consistency — the exact rule set
+## 6. Temporal consistency (historical proposal; not implemented)
 
-Requested from the host: `kOfxImageEffectInstancePropSequentialRender = 2`
-("best to render sequentially, but still correct if not"). Value `1` would force Resolve to serialise
-our node and wreck playback; value `2` still gets us the `kOfxImageEffectPropSequentialRenderStatus`
-flag in every render call, which is all we need.
+The design below is not active in this checkout. The plugin does not request sequential rendering; it
+reads `kOfxImageEffectPropSequentialRenderStatus` only for diagnostics. It has no EMA or temporal
+matte state, and the temporal Inspector controls are disabled. The old design notes about sequential
+scheduling are retained for reference only; they do not describe a current stabilizer.
 
-⚠️ Implementation detail: the support library's `OFX::ImageEffect::setSequentialRender(bool)` writes
-`int(v)` to that property, so it can only produce **0 or 1**. We must write **2** directly through the
-protected `_effectProps` from our subclass (verified in
-`Support/Library/ofxsImageEffect.cpp:1314`). Calling the convenience setter would silently request
-full serialisation.
+The host's sequential-render capability/status can be logged, but it does not activate any temporal
+state in the current build.
 
-Additionally, `OFX::ImageEffectHostDescription::sequentialRender` tells us at load time whether the
-host can ever guarantee sequential rendering (`0` = never, `1` = always, `2` = sometimes). If Resolve
-reports `0`, temporal stabilisation is **disabled** rather than silently misbehaving, and the
-Diagnostics status says so.
-
-State: `{ lastTime, lastMatte, lastFrameThumb, paramsHash, valid }` per instance.
+Proposed state (not instantiated): `{ lastTime, lastMatte, lastFrameThumb, paramsHash, valid }` per
+instance.
 
 ```
 useTemporal = settings.temporalStrength > 0
@@ -362,7 +367,7 @@ quality was found. Revisit only if you accept GPL or we train/derive something o
 | Colour space | The AI sees a normalised sRGB-ish image. `Input Color Space` = Auto / Rec.709-sRGB / DaVinci YRGB / Linear / Log. The transform is applied **only to the inference scratch buffer**. Composited RGB comes from the original untouched pixels → **no colour shift is possible by construction.** |
 | Region of definition | Identity: output RoD = input RoD. `getRegionOfDefinition` just forwards. |
 | Render window | Always honoured on write. Tiles disabled (`setSupportsTiles(false)`) because segmentation needs whole-frame context; Resolve does not tile this class of effect. |
-| Render scale | Folded into the matte cache key and into the temporal validity check. Proxy playback at 1/4 scale produces a different (valid) matte than a full-res render. |
+| Render scale | The raw-matte cache key includes actual source pixels and dimensions, so a proxy/full-resolution change misses the cache. No temporal validity state exists in this build. |
 | Out-of-bounds | `(0,0,0,0)` — transparent black, never opaque black. This is the "no unintended black backgrounds" requirement. |
 
 ---
@@ -383,23 +388,25 @@ parameter *set* never changes — only its presentation.
 
 | Param | OFX type | Range / choices | Default | Description |
 |---|---|---|---|---|
-| `enable` | Boolean | — | **true** | Auto Remove Background. When off the node is an identity (Resolve skips it entirely). |
+| `enable` | Boolean | — | **true** | Enables the effect, but new instances still start in `Ready (no automatic removal)`, so the source remains unchanged until a box is drawn or another selection mode is chosen. When off, the node is an identity. |
 | `processingMode` | Choice | `Automatic` / `Largest Subject Only` / `All Subjects` / `Invert (Remove Subject)` | `Automatic` | What to do with the detected foreground. `Largest Subject Only` keeps the biggest connected component — the fix for multi-subject shots. `Invert` removes the subject instead of the background. |
-| `quality` | Choice | `Draft (256)` / `Fast (384)` / `Balanced (512)` / `High (768)` / `Maximum (1024)` | **`Balanced (512)`** | Segmentation Quality = the AI's working resolution. Directly trades VRAM/time against edge accuracy. |
-| `model` | **StrChoice** if the host reports `supportsStrChoice`, else a fixed `Choice` | built at describe time from the models actually found on disk; always ends with `Custom…` | first available | Model Selection. If no model is found the choice contains only `None (pass-through)` and the node degrades gracefully. **Why StrChoice:** a classic index `Choice` bakes its option list at describe time and animates by index, which is wrong for a list derived from files on disk — install a new model and every index shifts. StrChoice carries string values and survives that. |
-| `inputColorSpace` | Choice | `Auto` / `Rec.709 (sRGB)` / `DaVinci YRGB` / `Scene Linear` / `Log` | `Auto` | What the network should assume about the incoming pixels. Affects inference only. |
-| `despeckle` | Integer | 0–1000 px | 8 | Removes tiny spurious matte islands before refinement. |
+| `quality` | Choice | `Draft (256)` / `Fast (384)` / `Balanced (512)` / `High (768)` / `Maximum (1024)` | **`Balanced (512)`** | Working resolution for the legacy automatic/key matte path. The EfficientSAM box path has its own 1024-pixel cap; U2NetP's network input stays fixed at 320×320. |
+| `model` | **StrChoice** if the host reports `supportsStrChoice`, else a fixed `Choice` | built at describe time from legacy models found on disk, plus `No AI model (built-in colour key)`; no `Custom…` option | the available legacy model if present; otherwise the built-in colour key | This parameter is only for legacy automatic segmentation and does not control EfficientSAM box selection. The optional U2NetP entry appears only when its model is found; with no model installed, the key is the default. **Why StrChoice:** a classic index `Choice` can silently change meaning when disk-derived options shift; StrChoice stores stable string values. |
+| `inputColorSpace` | Choice | `Auto (detect)` / `Display Referred (sRGB / Rec.709)` / `Scene Linear` / `Log (ARRI LogC EI800)` | `Auto (detect)` | What the network should assume about incoming pixels; affects inference only. |
+| `despeckle` | Integer | 0–1000 matte pixels | 8 | Removes connected matte islands smaller than this area threshold. |
 
 ### Tab 2 — Matte Refinement
 
 | Param | OFX type | Range | Default | Description |
 |---|---|---|---|---|
-| `detailRefinement` | Double | 0–100 | **60** | Refine Edges. Guided-filter detail transfer strength from the full-res guide. The hair/fur control. |
-| `edgeFeather` | Double | 0–100 px | **1.0** | Edge Feather. Softness of the transition band. |
-| `edgeExpansion` | Double | −100 … +100 px | **0** | Edge Expansion. Negative chokes the matte inwards, positive grows it outwards. Sub-pixel accurate. |
-| `edgeSmoothing` | Double | 0–100 | **20** | Foreground Smoothing. Edge-aware smoothing of the matte boundary; reduces jaggies without eroding hair. |
-| `shiftMatte` | Double | 0–1 (mapped to −0.5…+0.5) | 0.5 | Global matte threshold bias — recovers a subject the model clipped, or kills a fringe. |
-| `resetRefine` | PushButton | — | — | Restores the four controls above to defaults. |
+| `detailRefinement` | Double | 0–100 | **60** | Mixes bicubic with lightweight joint edge-aware upsampling for the legacy automatic/key matte path; the box selector uses its own edge-aware upsampler. Not a full guided filter. |
+| `edgeFeather` | Double | 0–100 px | **1.0** | Current build uses a separable box blur to soften the matte boundary. |
+| `edgeExpansion` | Double | −100 … +100 px | **0** | Current build uses integer-radius square morphology; negative contracts and positive expands. |
+| `edgeSmoothing` | Double | 0–100 | **20** | One RGB-guided 3×3 bilateral smoothing pass with a boundary-aware early-out. |
+| `shiftMatte` | Double | −0.5…+0.5 | **0** | Shifts matte alpha up or down; applied to both automatic and box-selection mattes. |
+| `selectionMode` | Choice | Automatic + manual / Automatic + guided / AI box selection / Ready | **Ready (no automatic removal)** | The default leaves the image unchanged until an AI add box is drawn. Legacy automatic/key and guided modes remain selectable explicitly. |
+| `boxDetailRecovery` | Boolean | — | **false** | Experimental alternate-mask recovery for add boxes; may include unwanted background. |
+| `resetRefine` | PushButton | — | — | Restores the five numeric matte-refinement controls above to defaults. |
 
 ### Tab 3 — Output
 
@@ -411,45 +418,46 @@ transparency control:
 |---|---|---|---|---|
 | `outputMode` | Choice | `Composite` / `Foreground Only` / `Background Only` / `Matte Only` | **`Composite`** | **Composite** — source RGB untouched, `A = a + (1 − t)·(1 − a)`. **Foreground Only** — source RGB untouched, `A = a`. **Background Only** — source RGB untouched, `A = 1 − a`: a preview of exactly what was removed. **Matte Only** — the alpha as an opaque greyscale image, `A = 1`. In all four, RGB is either the source or the matte; it is never zeroed, which is what keeps a removed background from turning black. All output is written **un-premultiplied**; re-premultiplication happens once, in `plugin/OfxImageAdapter`, if the host asked for it. |
 | `backgroundTransparency` | Double | 0–1 | **1** | Background Transparency: how transparent the removed background becomes, so the alpha given to background pixels in `Composite` is `1 − t`. **1 (default) removes it completely; 0 leaves the frame untouched** and makes the effect an identity that `isIdentity()` reports to the host. Ignored by `Foreground Only`, `Background Only` and `Matte Only`. See doc 03 §D11 — the first implementation had this polarity inverted, which made a freshly installed plugin do nothing at all. |
-| `matteInvert` | Boolean | — | false | Show the inverse matte in `Matte Only`. |
+| `matteInvert` | Boolean | — | false | Invert the final matte for every output mode; the compositor applies this once after the selection and correction stages. |
 | `premultiplyOutput` | Choice | `Follow Host` / `Premultiplied` / `Straight` | `Follow Host` | Escape hatch for hosts/pages that disagree about premultiplication. Fixes dark halos without a rebuild. |
 
 ### Tab 4 — Performance
 
 | Param | OFX type | Range / choices | Default | Description |
 |---|---|---|---|---|
-| `processingResolution` | Choice | `Follow Host Render Scale` / `Force Half` / `Force Quarter` / `Force Full` | `Follow Host Render Scale` | Processing Resolution. Controls whether the AI pass honours Resolve's proxy render scale or always runs at the selected quality. |
-| `gpuAcceleration` | Choice | `Auto` / `CUDA` / `DirectML` / `CPU` / `Disabled` | **`Auto`** | `Auto` probes CUDA → DML → CPU and reports what it picked in Diagnostics. |
-| `gpuDeviceId` | Integer | 0–7 | 0 | Which adapter, for multi-GPU or for choosing the discrete card over an iGPU. |
-| `gpuMemoryLimitMB` | Integer | 0 (= unlimited) … 4096 | **2048** | Maps to ORT's CUDA `gpu_mem_limit`. The 4 GB safety valve. |
-| `maxConcurrentInference` | Integer | 1–4 | **1** | How many frames may run inference at once. Above 1 needs VRAM you probably don't have. |
-| `enableMatteCache` | Boolean | — | true | Cache Controls. |
-| `cacheSizeMB` | Integer | 0–4096 | 512 | Matte cache budget. |
-| `preloadModel` | PushButton | — | — | Loads the model now instead of on first render, so the first frame isn't slow. |
-| `clearCache` | PushButton | — | — | Drops cached mattes and the loaded session (returns VRAM immediately). |
-| `threads` | Integer | 0 (= auto) … 12 | 0 | ORT intra-op thread count for the CPU EP. |
+| `processingResolution` | Choice | `Follow Host Render Scale` / `Force Half` / `Force Quarter` / `Force Full` | `Follow Host Render Scale` | Caps the legacy automatic/key matte working resolution. EfficientSAM box selection uses its own 1024-pixel long-edge cap; U2NetP keeps a fixed 320×320 network input. |
+| `gpuAcceleration` | Choice | `Auto` / `CUDA` / `DirectML` / `CPU` / `Disabled` | `Auto` | Preserved for project compatibility but disabled; this build uses CPU only. |
+| `gpuDeviceId` | Integer | 0–7 | 0 | Preserved but disabled; GPU providers are unavailable. |
+| `gpuMemoryLimitMB` | Integer | 0–65536 | 2048 | Preserved but disabled; GPU providers are unavailable. |
+| `maxConcurrentInference` | Integer | 1–4 | 1 | Preserved but disabled; the current backend controls concurrency. |
+| `enableMatteCache` | Boolean | — | true | Enables a one-frame raw-matte cache per effect instance. |
+| `cacheSizeMB` | Integer | 0–8192 | 512 | Maximum eligible matte size for that one-frame cache. |
+| `preloadModel` | PushButton | — | — | Retries loading the selected AI model on the next render after an earlier error. |
+| `clearCache` | PushButton | — | — | Releases reusable buffers and the raw matte cache; loaded sessions remain. |
+| `threads` | Integer | 0–64 | 0 | Preserved but disabled; CPU thread counts are currently fixed in each backend. |
 
-### Tab 5 — Temporal (Video)  *(addition to your brief; required by "minimise flickering")*
+### Tab 5 — Temporal (Video; preserved but unavailable)
 
 | Param | OFX type | Range | Default | Description |
 |---|---|---|---|---|
-| `temporalStrength` | Double | 0–1 | **0.35** | 0 = every frame independent. Higher = more stable, more risk of ghosting on fast motion. |
-| `motionSensitivity` | Double | 0–1 | 0.5 | How quickly the stabiliser releases when the image moves. |
-| `resetTemporal` | PushButton | — | — | Clears recurrent state. |
+| `temporalStrength` | Double | 0–1 | 0.35 | Preserved but disabled; temporal stabilization is not implemented in this build. |
+| `motionSensitivity` | Double | 0–1 | 0.5 | Preserved but disabled; temporal stabilization is not implemented in this build. |
+| `resetTemporal` | PushButton | — | — | Disabled; no recurrent matte state exists in this build. |
 
 ### Tab 6 — Diagnostics
 
 | Param | OFX type | Default | Description |
 |---|---|---|---|
-| `statusText` | String (read-only) | `""` | Last-known state: model path, EP actually used, matte resolution, last inference ms, cache hit rate. Best-effort — hosts differ in when they refresh string params. |
-| `logLevel` | Choice `Off`/`Errors`/`Info`/`Verbose` | **`Info`** | Writes to `%ProgramData%\AiBgRemover\log.txt`. **Info, not Errors:** the host capability dump and the one-line-per-render summary are both logged at Info, and they are the first things to read when the plugin misbehaves. Verbose additionally traces every host action and every property that failed to set. A separate CMake option `OFX_DEFAULT_LOG_LEVEL` (default `Info`) sets the level in force between `kOfxActionLoad` and the first `CreateInstance`, when no inspector control exists yet — which is exactly when the capability dump happens. |
-| `failLoudly` | Boolean | false | Development aid — see §4.3. |
-| `dumpMatte` | PushButton | — | Writes the current matte to a PNG next to the log for offline inspection. |
+| `statusText` | String (read-only) | `See log for AI status (CPU only)` | Static hint only; current model/inference errors are in the log. |
+| `logLevel` | Choice `Off`/`Errors`/`Info`/`Verbose` | **`Info`** | Writes the host capability dump and per-render summaries to the selected writable log. Verbose additionally traces host actions and property failures. |
+| `failLoudly` | Boolean | false | Returns non-content pipeline errors to the host. Missing models/inference failures still follow safe fallback/pass-through behavior. |
+| `dumpMatte` | — | — | Not implemented in this build. |
 
-**Parameter-change invalidation rules** (implemented in `changedParam`):
-`model`, `quality`, `inputColorSpace`, `processingResolution` → invalidate matte cache **and**
-temporal state. Any Tab-2 control → invalidate temporal state only (raw matte cache stays valid, so
-scrubbing refinement sliders is instant). `enable=false` → nothing to invalidate.
+**Cache invalidation:** `model`, `quality`, `inputColorSpace`, and `processingResolution` are part of
+the raw-matte cache key. Refinement and output controls (including processing mode, despeckle, bias,
+expansion, feather, smoothing and matte inversion) do not invalidate raw inference, so the cached raw
+matte can be reused when the same source pixels and matte source recur. There is no temporal state in
+this build; `enable=false` is a pass-through fast path.
 
 ---
 

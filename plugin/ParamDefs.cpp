@@ -26,11 +26,7 @@ const std::vector<const char*>& processingModeOptions() {
 
 const std::vector<const char*>& qualityOptions() {
     static const std::vector<const char*> v = {
-        "Draft (256)",
-        "Fast (384)",
-        "Balanced (512)",
-        "High (768)",
-        "Maximum (1024)",
+        "Draft (256)", "Fast (384)", "Balanced (512)", "High (768)", "Maximum (1024)",
     };
     return v;
 }
@@ -76,11 +72,7 @@ const std::vector<const char*>& processingResolutionOptions() {
 
 const std::vector<const char*>& gpuBackendOptions() {
     static const std::vector<const char*> v = {
-        "Auto",
-        "CUDA",
-        "DirectML",
-        "CPU",
-        "Disabled",
+        "Auto", "CUDA", "DirectML", "CPU", "Disabled",
     };
     return v;
 }
@@ -135,7 +127,7 @@ private:
 };
 
 void common(const Props& p, const char* label, const char* hint, const char* parent, bool animates,
-            bool evaluateOnChange) {
+            bool evaluateOnChange, bool enabled = true) {
     if (!p.valid()) {
         return;
     }
@@ -152,7 +144,7 @@ void common(const Props& p, const char* label, const char* hint, const char* par
     p.setInt(kOfxParamPropEvaluateOnChange, 0, evaluateOnChange ? 1 : 0);
     p.setInt(kOfxParamPropCanUndo, 0, animates ? 1 : 0);
     p.setInt(kOfxParamPropPersistant, 0, 1);
-    p.setInt(kOfxParamPropEnabled, 0, 1);
+    p.setInt(kOfxParamPropEnabled, 0, enabled ? 1 : 0);
     p.setInt(kOfxParamPropSecret, 0, 0);
 }
 
@@ -168,9 +160,9 @@ void defineGroup(Definer& d, const char* name, const char* label, bool open) {
 }
 
 void defineBool(Definer& d, const char* name, const char* label, const char* hint,
-                const char* parent, bool def) {
+                const char* parent, bool def, bool enabled = true) {
     const Props h = d.define(kOfxParamTypeBoolean, name);
-    common(h, label, hint, parent, /*animates*/ true, /*evaluateOnChange*/ true);
+    common(h, label, hint, parent, /*animates*/ true, /*evaluateOnChange*/ true, enabled);
     if (!h.valid()) {
         return;
     }
@@ -178,9 +170,9 @@ void defineBool(Definer& d, const char* name, const char* label, const char* hin
 }
 
 void defineInt(Definer& d, const char* name, const char* label, const char* hint,
-               const char* parent, int def, int lo, int hi) {
+               const char* parent, int def, int lo, int hi, bool enabled = true) {
     const Props h = d.define(kOfxParamTypeInteger, name);
-    common(h, label, hint, parent, true, true);
+    common(h, label, hint, parent, true, true, enabled);
     if (!h.valid()) {
         return;
     }
@@ -195,9 +187,9 @@ void defineInt(Definer& d, const char* name, const char* label, const char* hint
 
 void defineDouble(Definer& d, const char* name, const char* label, const char* hint,
                   const char* parent, double def, double lo, double hi, double displayLo,
-                  double displayHi) {
+                  double displayHi, bool enabled = true) {
     const Props h = d.define(kOfxParamTypeDouble, name);
-    common(h, label, hint, parent, true, true);
+    common(h, label, hint, parent, true, true, enabled);
     if (!h.valid()) {
         return;
     }
@@ -212,9 +204,10 @@ void defineDouble(Definer& d, const char* name, const char* label, const char* h
 }
 
 void defineChoice(Definer& d, const char* name, const char* label, const char* hint,
-                  const char* parent, const std::vector<const char*>& options, int def) {
+                  const char* parent, const std::vector<const char*>& options, int def,
+                  bool enabled = true) {
     const Props h = d.define(kOfxParamTypeChoice, name);
-    common(h, label, hint, parent, /*animates*/ false, /*evaluateOnChange*/ true);
+    common(h, label, hint, parent, /*animates*/ false, /*evaluateOnChange*/ true, enabled);
     if (!h.valid()) {
         return;
     }
@@ -224,9 +217,9 @@ void defineChoice(Definer& d, const char* name, const char* label, const char* h
 }
 
 void defineButton(Definer& d, const char* name, const char* label, const char* hint,
-                  const char* parent, bool evaluateOnChange = false) {
+                  const char* parent, bool evaluateOnChange = false, bool enabled = true) {
     const Props h = d.define(kOfxParamTypePushButton, name);
-    common(h, label, hint, parent, /*animates*/ false, evaluateOnChange);
+    common(h, label, hint, parent, /*animates*/ false, evaluateOnChange, enabled);
     if (!h.valid()) {
         return;
     }
@@ -267,7 +260,8 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
     defineGroup(d, pname::kGroupRemoval, "Background Removal", /*open*/ true);
 
     defineBool(d, pname::kEnable, "Enable",
-               "Enable background removal and selection. When off, the node reports itself as an identity and the "
+               "Enable background removal and selection. When off, the node reports itself as an "
+               "identity and the "
                "host skips it entirely, costing nothing.",
                pname::kGroupRemoval, true);
 
@@ -280,9 +274,11 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
                  "Invert (Remove Subject): remove the subject and keep the background.",
                  pname::kGroupRemoval, processingModeOptions(), 0);
 
-    defineChoice(d, pname::kQuality, "Pipeline Resolution (AI fixed at 320)",
-                 "Resolution used before the matte stage. U2NetP always runs at 320 by 320 on CPU; "
-                 "this setting does not change the model input size.",
+    defineChoice(d, pname::kQuality, "Automatic Matte Resolution",
+                 "Sets the working resolution for the legacy automatic matte and built-in colour "
+                 "key. EfficientSAM box selection uses its own 1024-pixel long-edge cap, and "
+                 "U2NetP always uses a fixed 320x320 network input; this control does not change "
+                 "either model's input size.",
                  pname::kGroupRemoval, qualityOptions(), 2);
 
     defineChoice(d, pname::kInputColorSpace, "Input Color Space",
@@ -293,9 +289,9 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
                  "Auto picks between Display Referred and Scene Linear from mean luminance.",
                  pname::kGroupRemoval, colorSpaceOptions(), 0);
 
-    defineInt(d, pname::kDespeckle, "Despeckle (not implemented yet)",
-              "Discards matte islands smaller than this many pixels before refinement. Removes "
-              "the speckle a segmentation network sometimes leaves in a busy background.",
+    defineInt(d, pname::kDespeckle, "Despeckle (minimum island area)",
+              "Discards connected matte islands smaller than this many pixels at the current matte "
+              "resolution. Useful for removing isolated specks in a busy background.",
               pname::kGroupRemoval, 8, 0, 1000);
 
     // Model Selection. StrChoice when the host supports it (the value stored in a project is then
@@ -322,7 +318,8 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
         setModelUsesStrChoice(true);
         const Props h = d.define(kOfxParamTypeStrChoice, pname::kModel);
         common(h, "Automatic Model (legacy)",
-               "Legacy automatic model; not used by AI box selection. The list is built from the models actually "
+               "Legacy automatic model; not used by AI box selection. The list is built from the "
+               "models actually "
                "present on disk, so anything missing simply does not appear.",
                pname::kGroupRemoval, /*animates*/ false, /*evaluateOnChange*/ true);
         if (h.valid()) {
@@ -337,16 +334,18 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
         setModelUsesStrChoice(false);
         AIBGR_LOGI("StrChoice unavailable; Model Selection uses fixed indices (0=key, 1=U2NetP)");
         defineChoice(d, pname::kModel, "Automatic Model (legacy)",
-                     "Legacy automatic model; not used by AI box selection. The list is built from the models actually "
+                     "Legacy automatic model; not used by AI box selection. The list is built from "
+                     "the models actually "
                      "present on disk. Existing colour-key choices remain at index zero.",
                      pname::kGroupRemoval, modelLabels, models.empty() ? 0 : 1);
     }
 
     // These controls apply to the colour-key fallback only, not to the AI model.
-    defineDouble(d, pname::kFallbackKeyTolerance, "Background Colour Tolerance",
-                 "Controls how close a pixel must be to the estimated border colour to be removed. "
-                 "Higher removes more similar colours; lower preserves more. Colour key only, not AI.",
-                 pname::kGroupRemoval, 0.25, 0.0, 1.0, 0.0, 1.0);
+    defineDouble(
+        d, pname::kFallbackKeyTolerance, "Background Colour Tolerance",
+        "Controls how close a pixel must be to the estimated border colour to be removed. "
+        "Higher removes more similar colours; lower preserves more. Colour key only, not AI.",
+        pname::kGroupRemoval, 0.25, 0.0, 1.0, 0.0, 1.0);
     defineDouble(d, pname::kFallbackKeySoftness, "Background Colour Softness",
                  "Softens the colour-key transition; only affects the built-in colour key.",
                  pname::kGroupRemoval, 0.08, 0.0, 1.0, 0.0, 1.0);
@@ -354,25 +353,26 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
     // --- Tab 2: Matte Refinement ------------------------------------------
     defineGroup(d, pname::kGroupRefine, "Matte Refinement", /*open*/ true);
 
-    defineDouble(d, pname::kDetailRefinement, "Refine Edges (not implemented yet)",
-                 "Transfers fine detail (hair, fur, foliage) from the full-resolution frame back "
-                 "into the matte using a guided filter. This is what stops a matte computed at 512 "
-                 "from looking soft at 4K. 0 = plain bicubic upscale.",
+    defineDouble(d, pname::kDetailRefinement, "Automatic Matte Upsampling Detail",
+                 "For the legacy automatic/key matte path, mixes joint edge-aware upsampling with "
+                 "bicubic resizing when a lower-resolution matte is enlarged. 0 uses bicubic only; "
+                 "higher values strengthen image-guided edge placement. AI box selection uses its "
+                 "own edge-aware upsampling and is not changed by this control.",
                  pname::kGroupRefine, 60.0, 0.0, 100.0, 0.0, 100.0);
 
-    defineDouble(d, pname::kEdgeFeather, "Edge Feather (not implemented yet)",
-                 "Softness of the matte transition, in source pixels.", pname::kGroupRefine, 1.0,
-                 0.0, 100.0, 0.0, 20.0);
+    defineDouble(d, pname::kEdgeFeather, "Edge Feather",
+                 "Softens the matte boundary with a small-area box blur. Radius is in source-image "
+                 "pixels; excessive feathering can erase thin detail.",
+                 pname::kGroupRefine, 1.0, 0.0, 100.0, 0.0, 20.0);
 
-    defineDouble(d, pname::kEdgeExpansion, "Edge Expansion (not implemented yet)",
-                 "Grows or shrinks the foreground selection, in source pixels. Negative chokes "
-                 "the matte inwards to kill a fringe; positive grows it outwards to recover an "
-                 "edge the model clipped.",
+    defineDouble(d, pname::kEdgeExpansion, "Edge Expansion",
+                 "Grows or shrinks the foreground mask with a square neighborhood, in source-image "
+                 "pixels. Negative values choke the matte; positive values expand it.",
                  pname::kGroupRefine, 0.0, -100.0, 100.0, -20.0, 20.0);
 
-    defineDouble(d, pname::kEdgeSmoothing, "Foreground Smoothing (not implemented yet)",
-                 "Edge-aware smoothing of the matte boundary. Reduces jaggies and rough edges "
-                 "without eroding hair the way a plain blur would.",
+    defineDouble(d, pname::kEdgeSmoothing, "Edge-Aware Smoothing",
+                 "A small bilateral smoothing pass guided by source RGB. Reduces rough mask edges "
+                 "while limiting smoothing across strong image edges.",
                  pname::kGroupRefine, 20.0, 0.0, 100.0, 0.0, 100.0);
 
     defineDouble(d, pname::kShiftMatte, "Matte Bias",
@@ -381,23 +381,39 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
                  pname::kGroupRefine, 0.0, -0.5, 0.5, -0.2, 0.2);
 
     defineChoice(d, pname::kSelectionMode, "Viewer Selection Method (experimental)",
-                 "Ready leaves the image untouched until you draw an AI add box. The other modes explicitly enable the legacy automatic matte or AI box selection. AI box requires the optional EfficientSAM model.",
-                 pname::kGroupRefine, {"Automatic + manual corrections", "Automatic + guided selection", "AI box selection (experimental)", "Ready (no automatic removal)"}, 3);
+                 "Ready leaves the image untouched until you draw an AI add box. The other modes "
+                 "explicitly enable the legacy automatic matte or AI box selection. AI box "
+                 "requires the optional EfficientSAM model.",
+                 pname::kGroupRefine,
+                 {"Automatic + manual corrections", "Automatic + guided selection",
+                  "AI box selection (experimental)", "Ready (no automatic removal)"},
+                 3);
     defineBool(d, pname::kBoxDetailRecovery, "AI Box: Recover More Detail (experimental)",
-               "Tries an additional overlapping AI mask for add boxes to recover missing foliage and branches. It may also retain sky; turn off if the result is worse. Remove boxes are unchanged.",
+               "Tries an additional overlapping AI mask for add boxes to recover missing foliage "
+               "and branches. It may also retain sky; turn off if the result is worse. Remove "
+               "boxes are unchanged.",
                pname::kGroupRefine, false);
     defineChoice(d, pname::kGuidedBrushBehavior, "Guided Brush Behaviour",
-                 "Direct corrections preserve the original behaviour. Samples only uses strokes as selection guidance without a full-resolution painted patch. Only affects Guided selection; both foreground and background samples are needed.",
-                 pname::kGroupRefine, {"Direct corrections + samples", "Samples only (experimental)"}, 0);
-    defineChoice(d, pname::kBrushMode, "Viewer Brush (experimental)",
-                 "Enable Open FX Overlay, then draw an outline or paint Keep/Remove markings. "
-                 "Keep/Remove paint or guide the matte. AI add/remove box selects predicted objects inside or near rough rectangles; it requires the optional model.",
-                 pname::kGroupRefine, {"Off", "Keep (green)", "Remove (red)", "Outline (guided)", "AI add box", "AI remove box"}, 4);
+                 "Direct corrections preserve the original behaviour. Samples only uses strokes as "
+                 "selection guidance without a full-resolution painted patch. Only affects Guided "
+                 "selection; both foreground and background samples are needed.",
+                 pname::kGroupRefine,
+                 {"Direct corrections + samples", "Samples only (experimental)"}, 0);
+    defineChoice(
+        d, pname::kBrushMode, "Viewer Brush (experimental)",
+        "Enable Open FX Overlay, then draw an outline or paint Keep/Remove markings. "
+        "Keep/Remove paint or guide the matte. AI add/remove box selects predicted objects inside "
+        "or near rough rectangles; it requires the optional model.",
+        pname::kGroupRefine,
+        {"Off", "Keep (green)", "Remove (red)", "Outline (guided)", "AI add box", "AI remove box"},
+        4);
     defineDouble(d, pname::kBrushRadius, "Viewer Brush Radius",
-                 "Brush radius in full-resolution image pixels.", pname::kGroupRefine,
-                 25.0, 1.0, 200.0, 1.0, 150.0);
-    defineButton(d, pname::kBrushUndo, "Undo Last Brush Stroke", "Remove the last painted stroke.", pname::kGroupRefine, true);
-    defineButton(d, pname::kBrushClear, "Clear Viewer Brush Strokes", "Remove all painted strokes.", pname::kGroupRefine, true);
+                 "Brush radius in full-resolution image pixels.", pname::kGroupRefine, 25.0, 1.0,
+                 200.0, 1.0, 150.0);
+    defineButton(d, pname::kBrushUndo, "Undo Last Brush Stroke", "Remove the last painted stroke.",
+                 pname::kGroupRefine, true);
+    defineButton(d, pname::kBrushClear, "Clear Viewer Brush Strokes", "Remove all painted strokes.",
+                 pname::kGroupRefine, true);
     const Props brushData = d.define(kOfxParamTypeString, pname::kBrushData);
     common(brushData, "Saved viewer brush strokes", nullptr, pname::kGroupRefine, false, true);
     if (brushData.valid()) {
@@ -453,65 +469,71 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
     // --- Tab 4: Performance -------------------------------------------------
     defineGroup(d, pname::kGroupPerf, "Performance", /*open*/ false);
 
-    defineChoice(d, pname::kProcessingResolution, "Processing Resolution",
-                 "Caps the resolution the segmentation runs at, independently of Segmentation "
-                 "Quality. Force Half and Force Quarter trade accuracy for speed; Force Full runs "
-                 "at the frame's own resolution and is expensive.",
+    defineChoice(d, pname::kProcessingResolution, "Automatic Matte Processing Resolution",
+                 "Caps the working resolution for the legacy automatic matte and built-in colour "
+                 "key, independently of Automatic Matte Resolution. EfficientSAM box selection "
+                 "has its own 1024-pixel long-edge cap; U2NetP always uses a fixed 320x320 network "
+                 "input. Force Half and Force Quarter trade detail for speed; Force Full can be "
+                 "expensive for the colour-key path.",
                  pname::kGroupPerf, processingResolutionOptions(), 0);
 
-    defineChoice(d, pname::kGpuAcceleration, "GPU Acceleration (not implemented yet)",
-                 "Not implemented yet. U2NetP currently runs on CPU regardless of this setting.",
-                 pname::kGroupPerf, gpuBackendOptions(), 0);
+    defineChoice(d, pname::kGpuAcceleration, "GPU Acceleration (unavailable)",
+                 "This build uses CPU inference only. GPU provider selection is not implemented; "
+                 "this stored control is disabled and has no effect.",
+                 pname::kGroupPerf, gpuBackendOptions(), 0, false);
 
-    defineInt(d, pname::kGpuDeviceId, "GPU Device (not implemented yet)", "Adapter index, for multi-GPU machines.",
-              pname::kGroupPerf, 0, 0, 7);
+    defineInt(d, pname::kGpuDeviceId, "GPU Device (unavailable)",
+              "GPU execution providers are not available in this build.", pname::kGroupPerf, 0, 0,
+              7, false);
 
-    defineInt(d, pname::kGpuMemoryLimit, "GPU Memory Limit (not implemented yet)",
-              "Hard cap on the inference arena. On a 4 GB card that is also driving the desktop "
-              "and the host, 2048 is a sensible cap. 0 means no cap.",
-              pname::kGroupPerf, 2048, 0, 65536);
+    defineInt(d, pname::kGpuMemoryLimit, "GPU Memory Limit (unavailable)",
+              "GPU execution providers are not available in this build.", pname::kGroupPerf, 2048,
+              0, 65536, false);
 
-    defineInt(d, pname::kMaxConcurrentInference, "Max Concurrent Inferences (not implemented yet)",
-              "How many frames may run the model at once. Above 1 needs VRAM you probably do not "
-              "have on a 4 GB card.",
-              pname::kGroupPerf, 1, 1, 4);
+    defineInt(d, pname::kMaxConcurrentInference, "Max Concurrent Inferences (unavailable)",
+              "Inference concurrency is fixed by the active CPU backend in this build.",
+              pname::kGroupPerf, 1, 1, 4, false);
 
-    defineBool(d, pname::kEnableMatteCache, "Enable Matte Cache (not implemented yet)",
-               "Caches raw mattes so scrubbing the refinement controls does not re-run the model.",
+    defineBool(d, pname::kEnableMatteCache, "Enable One-Frame Matte Cache",
+               "Keeps the last raw matte per effect instance. Repeated renders of the same source "
+               "image reuse inference while refinement controls are adjusted.",
                pname::kGroupPerf, true);
 
-    defineInt(d, pname::kCacheSizeMB, "Matte Cache Size (not implemented yet)", "Memory budget for the matte cache.",
+    defineInt(d, pname::kCacheSizeMB, "Matte Cache Budget (MB)",
+              "Maximum raw-matte size eligible for the one-frame cache. Large Force Full mattes "
+              "exceeding this budget are not cached.",
               pname::kGroupPerf, 512, 0, 8192);
 
-    defineInt(d, pname::kThreads, "CPU Threads (not implemented yet)",
-              "Intra-op thread count for the CPU execution provider. 0 lets the runtime choose.",
-              pname::kGroupPerf, 0, 0, 64);
+    defineInt(
+        d, pname::kThreads, "CPU Threads (fixed by backend)",
+        "The current CPU backends use a fixed intra-op thread count; this control is disabled.",
+        pname::kGroupPerf, 0, 0, 64, false);
 
-    defineButton(d, pname::kPreloadModel, "Retry AI Load",
-                 "Retry loading the AI runtime and model on the next render after an earlier error.",
-                 pname::kGroupPerf);
+    defineButton(
+        d, pname::kPreloadModel, "Retry AI Load",
+        "Retry loading the AI runtime and model on the next render after an earlier error.",
+        pname::kGroupPerf);
 
     defineButton(d, pname::kClearCache, "Clear Cache",
-                 "Releases reusable image buffers. The AI session stays loaded.",
+                 "Releases reusable image buffers, the one-frame raw matte cache, and refinement "
+                 "scratch. The AI model sessions stay loaded.",
                  pname::kGroupPerf);
 
     // --- Tab 5: Temporal (Video) --------------------------------------------
-    defineGroup(d, pname::kGroupTemporal, "Temporal (Video)", /*open*/ false);
+    defineGroup(d, pname::kGroupTemporal, "Temporal (unavailable)", /*open*/ false);
 
-    defineDouble(d, pname::kTemporalStrength, "Temporal Stability",
-                 "Blends each frame's matte towards the previous frame's, motion-aware, to reduce "
-                 "flicker on video. 0 disables it. Only active while the host reports it is "
-                 "rendering in strict frame order; scrubbing always produces the correct "
-                 "single-frame result. Higher values are more stable but can ghost on fast motion.",
-                 pname::kGroupTemporal, 0.35, 0.0, 1.0, 0.0, 1.0);
+    defineDouble(d, pname::kTemporalStrength, "Temporal Stability (unavailable)",
+                 "Temporal matte stabilization is not implemented in this build. The stored value "
+                 "is preserved for project compatibility but has no effect.",
+                 pname::kGroupTemporal, 0.35, 0.0, 1.0, 0.0, 1.0, false);
 
-    defineDouble(d, pname::kMotionSensitivity, "Motion Sensitivity",
-                 "How quickly the stabiliser releases when the image moves. Raise it if fast motion "
-                 "smears; lower it if flicker survives.",
-                 pname::kGroupTemporal, 0.5, 0.0, 1.0, 0.0, 1.0);
+    defineDouble(d, pname::kMotionSensitivity, "Motion Sensitivity (unavailable)",
+                 "Motion-aware temporal stabilization is not implemented in this build.",
+                 pname::kGroupTemporal, 0.5, 0.0, 1.0, 0.0, 1.0, false);
 
-    defineButton(d, pname::kResetTemporal, "Reset Temporal State",
-                 "Clears the recurrent state after a scrub or a hard cut.", pname::kGroupTemporal);
+    defineButton(d, pname::kResetTemporal, "Reset Temporal State (unavailable)",
+                 "Temporal matte state is not implemented in this build.", pname::kGroupTemporal,
+                 false, false);
 
     // --- Tab 6: Diagnostics ---------------------------------------------------
     defineGroup(d, pname::kGroupDiag, "Diagnostics", /*open*/ false);
@@ -529,14 +551,15 @@ Result defineParameters(OfxParamSetHandle paramSet, const std::vector<ModelChoic
                          "See the log for model loading and per-frame diagnostics.",
                          pname::kGroupDiag, "See log for AI status (CPU only)");
 
-    defineReadOnlyString(d, pname::kLogPath, "Log File",
-                         "Log path selected on plugin load. If unavailable, see the ProgramData or local cache log.",
-                         pname::kGroupDiag, defaultLogPath());
+    defineReadOnlyString(
+        d, pname::kLogPath, "Log File",
+        "Log path selected on plugin load. If unavailable, see the ProgramData or local cache log.",
+        pname::kGroupDiag, defaultLogPath());
 
-    defineBool(d, pname::kFailLoudly, "Fail Loudly If Model Missing (not implemented yet)",
-               "Development aid. Off (the default) means a missing model or runtime degrades to "
-               "the built-in fallback and logs why. On means the node reports a hard failure so "
-               "the problem is impossible to miss.",
+    defineBool(d, pname::kFailLoudly, "Return Pipeline Errors to Host",
+               "When enabled, non-content pipeline errors are returned to the host. Missing model "
+               "files and inference failures still use the documented safe pass-through/fallback "
+               "behavior rather than forcing a host render failure.",
                pname::kGroupDiag, false);
 
     AIBGR_LOGI("defined %d parameters", d.count());

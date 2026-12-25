@@ -1,16 +1,24 @@
 # 03 — Trade-offs and Decision Records
 
-Each record states the decision, the alternatives, and the reason. Where a decision is **provisional
-pending a measurement on your hardware**, it says so — I will not present a guess as a result.
+> **Historical design notes:** several recommendations below describe an earlier BiRefNet/GPU/temporal
+> plan and are not implemented. The current workflow is CPU EfficientSAM-Ti box selection with optional
+> legacy U2NetP/key modes. Use the root README and `docs/02-architecture.md` §1.1 for current status.
+
+Each record states the decision, the alternatives, and the reason. Where a decision was **provisional
+pending a measurement on your hardware**, it says so — this document is not a report of current runtime
+selection or performance.
 
 ---
 
 ## D1 — Inference runtime: ONNX Runtime, loaded dynamically
 
-**Decision.** ONNX Runtime via its **C API**, resolved at run time with `LoadLibraryW` +
-`OrtGetApiBase` + `GetApi`. The plugin is **not** linked against `onnxruntime.lib`. Bring up the
+**Current implementation.** The plugin resolves the ONNX Runtime **C API** at run time and does not
+link against `onnxruntime.lib`. Only CPU inference is implemented; DirectML, CUDA and provider
+fallback are not active.
+
+**Original plan.** Resolve the C API with `LoadLibraryW` + `OrtGetApiBase` + `GetApi`, then bring up
 execution providers in the order **CPU → DirectML → CUDA**, with automatic probing and a fallback
-chain, so the same `.ofx` works with any ORT flavour.
+chain, so the same `.ofx` would work with any ORT flavour.
 
 **Alternatives considered.**
 
@@ -41,11 +49,14 @@ DLL (which is how I will verify it here, without a GPU).
 
 ---
 
-## D2 — Which ORT flavour to standardise on first
+## D2 — Which ORT flavour to standardise on first (historical, superseded)
 
-**Decision (provisional, needs V2 + the Phase 4 benchmark).** Ship against **CPU ORT 1.31.1** first
-to prove the whole pipeline end-to-end with the fewest moving parts; then enable **DirectML**; then
-evaluate **CUDA** only if DML is too slow for your workflow.
+The current setup script downloads CPU ONNX Runtime **1.23.2**; no DirectML or CUDA provider is
+implemented. The proposal below was not carried out and is retained only as design history.
+
+**Original proposal (provisional, pending V2 + the Phase 4 benchmark).** Ship against **CPU ORT
+1.31.1** first to prove the whole pipeline end-to-end with the fewest moving parts; then enable
+**DirectML**; then evaluate **CUDA** only if DML is too slow for your workflow.
 
 **Honest comparison — what I can state as fact vs. what must be measured:**
 
@@ -68,16 +79,20 @@ same binary and let the benchmark decide the *default*, not the *capability*.
 
 ---
 
-## D3 — Segmentation model
+## D3 — Segmentation model (historical proposal; superseded)
 
-**Decision.** **BiRefNet_lite (MIT)** as the quality default. A small (~5–26 MB) portrait/general
+The shortlist below belongs to the earlier automatic-model plan, not the current workflow. The primary
+path is CPU EfficientSAM-Ti box selection; legacy U2NetP segmentation and the colour key remain
+optional alternatives. See the root README and doc 02 §1.1 for what is present in this checkout.
+
+**Original proposal.** **BiRefNet_lite** as the quality default. A small (~5–26 MB) portrait/general
 matting net as the fast/low-VRAM option. Full BiRefNet offered only as an opt-in "high-end GPU"
 preset. ViTMatte as an optional stage-2 detail refiner in a late phase.
 
 | Candidate | Quality | Speed on 4 GB | VRAM | Auto subject? | License | Verdict |
 |---|---|---|---|---|---|---|
-| **BiRefNet_lite** | Excellent (SOTA-class dichotomous seg) | Moderate | ~1.5–2.5 GB at 512² FP16 *(to be measured)* | ✅ | **MIT, code + weights** | **Primary** |
-| BiRefNet (full) | Best | Slow | ~973 MB FP32 / 490 MB FP16 weights + large activations at 1024² | ✅ | MIT | Opt-in only |
+| **BiRefNet_lite** | Excellent (SOTA-class dichotomous seg) | Moderate | ~1.5–2.5 GB at 512² FP16 *(to be measured)* | ✅ | Code MIT; specific weight terms need confirmation | Primary in the earlier plan |
+| BiRefNet (full) | Best | Slow | ~973 MB FP32 / 490 MB FP16 weights + large activations at 1024² | ✅ | Code MIT; specific weight terms need confirmation | Opt-in only in the earlier plan |
 | **RVM** | Very good, and *temporally recurrent* — exactly what we want | Fast | Low | ✅ | **GPL-3.0** | ❌ **Rejected on license.** Copyleft would force the whole plugin open. Also unmaintained since 2024. |
 | **MODNet** | Good on portraits, weak on arbitrary objects | Very fast | ~100 MB | ✅ | Code Apache-2.0; **weights disputed** (Apache-2.0 per README vs CC BY-NC-SA per a downstream project) — V10 | Candidate for the fast slot *if* the weight license resolves to Apache-2.0. Fine for your personal use either way. |
 | **PP-MattingV2 / PP-HumanMatting** | Good on humans, limited on objects | Very fast | Very low | ✅ | **Apache-2.0** | Strong candidate for the fast slot; needs a Paddle→ONNX export |
@@ -99,11 +114,16 @@ a model file on the strength of a Hugging Face page.
 
 ---
 
-## D4 — Inference resolution: run small, refine big
+## D4 — Inference resolution: run small, refine big (historical proposal)
 
-**Decision.** Default matte resolution **512** on the long edge (presets 256/384/512/768/1024), then
-recover fine detail at full resolution with a **guided filter** using the original frame as guide
-(arch §5). `Detail Refinement` exposes the strength.
+This earlier plan specified a 512-pixel working resolution and full guided filter. The guided filter
+was not implemented; the current legacy automatic/key path uses lightweight edge-aware upsampling,
+while EfficientSAM box selection has its own 1024-pixel long-edge cap and U2NetP uses fixed 320×320
+input. Current controls are scoped in doc 02 §8 and the root README.
+
+**Original proposal.** Default matte resolution **512** on the long edge (presets 256/384/512/768/1024),
+then recover fine detail at full resolution with a **guided filter** using the original frame as guide
+(arch §5). `Detail Refinement` was proposed to expose the strength.
 
 **Alternatives.**
 
@@ -120,10 +140,13 @@ absolute segmentation accuracy for a large amount of *usable* accuracy at 1/4 th
 
 ---
 
-## D5 — Temporal consistency without GPL and without optical flow
+## D5 — Temporal consistency (historical proposal; not implemented)
 
-**Decision.** OFX `SequentialRender = 2` + read `SequentialRenderStatus` + motion-adaptive EMA on the
-matte, with a hard validity rule set (arch §6).
+The current descriptor declares `sequentialRender=0` and `frameVarying=0`; temporal controls are
+disabled and no temporal matte state exists. The following is the earlier proposal only.
+
+**Original proposal.** OFX `SequentialRender = 2` + read `SequentialRenderStatus` + motion-adaptive EMA
+on the matte, with a hard validity rule set (arch §6).
 
 | Option | Verdict |
 |---|---|
@@ -164,10 +187,10 @@ package manager needed to build. Works with plain `cmake -G "Visual Studio 18 20
 **Cost.** We re-implement ~30 lines of what `add_ofx_plugin()` does (the `.ofx` suffix, hidden
 visibility, bundle install layout). Trivial, and it removes a Conan coupling.
 
-**Language standard: C++20.** MSVC 19.51 supports it fully; the SDK sets `cxx_std_17` as a *minimum*
-(`target_compile_features`), so C++20 is compatible. We gain `<span>`, designated initialisers,
-`starts_with`, and better constexpr. **Fallback: C++17** if any incompatibility appears — no design
-element depends on C++20-only features.
+**Language standard: C++20.** The current CMake target requires C++20. MSVC 19.51 is expected to
+support it, but this checkout has not been built with MSVC; Windows compatibility remains unverified.
+The SDK's `cxx_std_17` is a minimum, not a requirement to use C++17. The original fallback proposal
+was C++17 if a Windows incompatibility appears.
 
 ---
 
@@ -179,20 +202,23 @@ UI") and the two lists overlap and conflict. I resolved them towards §4, with f
 | # | Your brief | Implemented as | Reason |
 |---|---|---|---|
 | 1 | §2: "Foreground Only / Background Only / Matte Preview" as separate options; §4: an **Output** group with "Composite / Foreground Only / Background Only / Matte Only" | A **single Choice** `outputMode` with those four values | Four independent booleans can be simultaneously true, which has no meaning. One choice covers exactly the same states and cannot be put in an invalid combination. |
-| 2 | §2: "Refine Edges" (sounds like a toggle) + §4: "Detail Refinement" | One Double 0–100, `detailRefinement`, default 60 | A toggle gives you no control over how much hair to keep. 0 = off, so the toggle behaviour is still reachable. |
-| 3 | §4 Performance: "Processing Resolution" **and** §4 Background Removal: "Segmentation Quality" | Both kept, with distinct meanings: `quality` = the AI's working resolution; `processingResolution` = whether to honour Resolve's proxy render scale | Otherwise they are the same control twice. |
-| 4 | No temporal or diagnostics group | Added **Temporal (Video)** and **Diagnostics** tabs | §1 of your brief requires "consistent segmentation across consecutive video frames to minimise flickering" and §3 requires "handle missing models and inference errors gracefully". Both need user-visible controls. Diagnostics is how you will debug the model-missing path without a debugger attached to Resolve. |
+| 2 | §2: "Refine Edges" + §4: "Detail Refinement" | `detailRefinement` remains a 0–100 control for legacy automatic/key upsampling; box selection uses its own edge-aware upsampler | The control is explicitly scoped in the Inspector help; it does not claim to alter EfficientSAM box output. |
+| 3 | §4 Performance: "Processing Resolution" and §4 Background Removal: "Segmentation Quality" | Both are retained for the legacy automatic/key path: quality sets its long-edge cap and processing resolution applies a further cap. EfficientSAM box selection has its own 1024-pixel cap; U2NetP uses a fixed 320×320 network input. | Distinct controls for the legacy path; the box path's model limits are documented separately. |
+| 4 | No temporal or diagnostics group | **Diagnostics** is active. Temporal controls/IDs are preserved but disabled; no stabilizer is implemented. | Missing-model/error reporting is active. Temporal stabilization remains deferred and is not represented as a working feature. |
 
 Also: §2's "Auto Remove Background" is `enable`, and "Foreground Smoothing" is `edgeSmoothing`.
-Everything else in §2 maps 1:1 to arch §8. **Flagging these for your approval rather than silently
-choosing.**
+The original mapping table is historical; current controls and unsupported features are listed in
+`docs/02-architecture.md` §8 and described in the root README.
 
 ---
 
-## D8 — Where the AI runs relative to OFX's GPU render suite
+## D8 — Where the AI would run relative to OFX's GPU render suite (historical proposal)
 
-**Decision.** Ignore `ofxGPURender.h` / the CUDA-Metal-OpenCL render suites entirely. GPU
-acceleration happens *inside* ONNX Runtime.
+**Current status:** GPU providers are not implemented; this section is design reasoning for possible
+future work, not a statement that the plugin uses a GPU.
+
+**Original decision.** Ignore `ofxGPURender.h` / the CUDA-Metal-OpenCL render suites entirely. If GPU
+inference is added, the proposal is to run it *inside* ONNX Runtime.
 
 **Reason.** The OFX GPU render suite hands the plugin a CUDA stream / Metal queue / OpenCL context
 from the host and expects the plugin to produce pixels on it. Whether Resolve 21.1 Free exposes the
@@ -208,17 +234,26 @@ for v1.
 
 ---
 
-## D9 — Failure behaviour: degrade, don't fail
+## D9 — Failure behaviour: degrade safely (current implementation)
 
-**Decision.** Any missing dependency (ORT DLL, model file, GPU EP) results in **pass-through +
-log + status message**, and `kOfxStatOK`. Exceptions never cross the L1 boundary. A debug-only
-`failLoudly` bool flips this to `kOfxStatFailed` for development.
+The earlier proposal described every missing dependency as pass-through with a live status message.
+The current implementation is mode-specific and the Inspector status is a static hint, not a live
+model report:
 
-**Reason.** A plugin that returns failure, or throws, or segfaults inside Resolve can take the whole
-application down and — per the Blackmagic forum threads — Resolve will then *auto-disable* the plugin
-and rewrite `OFXPluginCacheV2.xml`. Degrading visibly is recoverable; crashing is not. Your brief
-asks for exactly this ("Handle missing models and inference errors gracefully", "Correct behavior
-when AI models are unavailable").
+| Failure or mode | Current behavior |
+|---|---|
+| Ready mode or no valid AI add box | Pass-through; neither AI nor the colour key runs. |
+| U2NetP/runtime fails to load in legacy automatic mode | Log the failure and use the built-in colour-key matte. |
+| U2NetP inference fails for a frame | Log the failure and pass that source frame through. |
+| EfficientSAM/runtime/model fails to load or infer in box mode | Log the failure and pass the source frame through; no key fallback. |
+| Non-content pipeline error | Returned to the host only when `Return Pipeline Errors to Host` is enabled. |
+
+Exceptions are caught at the L1 boundary; no C++ exception is intentionally allowed to cross into the
+host. The log, not the read-only Inspector status label, is the source for current diagnostics.
+
+**Reason.** A plugin that throws or segfaults inside Resolve can take down the host. The intended
+policy is to recover visibly and preserve the source where possible; the concrete fallback/pass-through
+branches above reflect the current code rather than the older generic plan.
 
 ---
 
@@ -354,8 +389,10 @@ mode silent for anyone who builds differently.
 - `tools/build-install.bat` treats a missing or decorated export as a **hard build failure**, not an
   eyeball check. The dependents list stays advisory, because Phase 3 legitimately adds
   `onnxruntime.dll` to it.
-- The whole tree is verified against both current `main` and `OFX_Release_1_4_TAG`: 116 checks pass
-  and both binaries export exactly `OfxGetNumberOfPlugins` and `OfxGetPlugin`.
+- **Current Linux check:** GCC 12.2 built this checkout against OpenFX headers downloaded from
+  `main`; CTest passed 2/2 (143 core and 22 fake-host tests), including an AddressSanitizer + UBSan
+  run, and the module exported both required entry points. `OFX_Release_1_4_TAG`, MSVC, Windows
+  loading and Resolve were not tested in this run.
 - `CMakeLists.txt` previously carried a comment asserting that hidden visibility was safe *because*
   `OfxExport` supplies `visibility("default")`. That claim was only true for post-2025 SDKs and has
   been replaced.

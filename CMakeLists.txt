@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 #
-# AI Background Remover - OpenFX plugin for DaVinci Resolve (Windows x64 / MSVC).
+# AI Background Remover - OpenFX plugin for DaVinci Resolve (Windows, Linux, macOS).
 #
 # This project does NOT use Conan, vcpkg or add_subdirectory() on the OpenFX SDK.
 # It only needs the SDK's headers (include/). The plugin talks to the host through the
@@ -15,9 +15,16 @@
 
 cmake_minimum_required(VERSION 3.20)
 
+set(AIBGR_RELEASE_VERSION
+    "1.0.0"
+    CACHE STRING "Semantic version used in the plugin and platform packages")
+if(NOT AIBGR_RELEASE_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "AIBGR_RELEASE_VERSION must be MAJOR.MINOR.PATCH (got '${AIBGR_RELEASE_VERSION}')")
+endif()
+
 project(
   AiBgRemover
-  VERSION 1.0.0
+  VERSION "${AIBGR_RELEASE_VERSION}"
   DESCRIPTION "AI-powered background removal OpenFX plugin"
   LANGUAGES CXX)
 
@@ -29,7 +36,9 @@ set(OPENFX_SDK_DIR
     CACHE PATH "Root of the OpenFX SDK checkout (the folder containing include/)")
 
 if(WIN32)
-  set(_aibgr_work_default "D:/AI-Effects/ObjectRemoverPlugin-Fix")
+  # Keep model/runtime discovery aligned with a manual checkout by default. The build-install
+  # wrapper passes the same path explicitly, while packagers can override this cache entry.
+  set(_aibgr_work_default "${CMAKE_CURRENT_SOURCE_DIR}")
 else()
   set(_aibgr_work_default "")
 endif()
@@ -165,6 +174,7 @@ add_library(aibgr_core STATIC
   core/PipelineSettings.cpp
   core/Pipeline.cpp
   matte/Matte.cpp
+  matte/MatteRefinement.cpp
   matte/Resize.cpp
   matte/PlaceholderMatte.cpp
   inference/U2NetSegmenter.cpp
@@ -241,8 +251,13 @@ else()
   # Hidden visibility is safe here: plugin/OfxEntry.cpp marks the two OFX entry points with its
   # own visibility("default")/__declspec(dllexport) macro rather than relying on the SDK's
   # OfxExport, whose platform guard varies with the age of the SDK checkout. See the comment at
-  # the top of that file.
-  target_link_options(${OFX_PLUGIN_NAME} PRIVATE -Wl,--no-undefined)
+  # the top of that file. GNU ld and Apple's ld use different spellings for strict undefined-symbol
+  # checking, so keep the platform-specific option out of the other linker.
+  if(APPLE)
+    target_link_options(${OFX_PLUGIN_NAME} PRIVATE "-Wl,-undefined,error")
+  else()
+    target_link_options(${OFX_PLUGIN_NAME} PRIVATE -Wl,--no-undefined)
+  endif()
 endif()
 
 if(OFX_TRACE_ACTIONS)
@@ -269,6 +284,7 @@ if(BUILD_TESTS)
     tests/test_colorspace.cpp
     tests/test_float_image.cpp
     tests/test_matte.cpp
+    tests/test_matte_refinement.cpp
     tests/test_resize.cpp
     tests/test_compositor.cpp
     tests/test_placeholder_matte.cpp

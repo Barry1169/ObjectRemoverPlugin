@@ -1,19 +1,21 @@
 # AI Background Remover for DaVinci Resolve
 
-An experimental Windows OpenFX plugin for making an AI-assisted selection inside
+An experimental cross-platform OpenFX plugin for making an AI-assisted selection inside
 DaVinci Resolve. Draw a rough box around an object in the viewer and use more
 boxes to add or remove areas. The selector uses the EfficientSAM-Ti ONNX models
 on the CPU; it does **not** require GIMP, a guidance PNG, or a dedicated GPU.
+The package targets are Windows x64, Linux x86-64, and macOS universal (Intel and Apple Silicon).
 
 This project removes backgrounds using a matte. It does **not** currently fill
 in the background behind a removed object (inpainting), and it does not track
 objects through a video.
 
-> **Project status:** Experimental, not a polished installer. A Windows build has
-> been used in Resolve, but behavior and stability have not been verified across
-> all machines, hosts, footage or Resolve versions. Previously reported playback
-> crashes have not been proven fixed. Back up your project and any installed
-> plugin bundle, and try a disposable project before relying on it for work.
+> **Project status:** Experimental. A Windows build has been used in Resolve, but
+> behavior and stability have not been verified across machines, hosts, footage or
+> Resolve versions. The latest Linux build and automated tests pass; Windows/MSVC and
+> macOS package builds still need platform validation. No verified public package release
+> is available from this branch yet. Previously reported playback crashes have not been
+> proven fixed. Back up projects and test in a disposable project before relying on it.
 
 ## What it can do
 
@@ -24,119 +26,66 @@ objects through a video.
   foliage or branches, but can also include unwanted sky or objects.
 - **Viewer controls:** add, remove, undo, clear, stop drawing, and toggle detail
   recovery. The image is unchanged until an add box is drawn.
+- **Matte cleanup:** edge-aware upsampling, small-island removal, largest-subject
+  selection, matte expansion, feathering, and edge-aware smoothing. These are
+  spatial filters, not a substitute for a dedicated hair-matting model.
 - **Other experimental modes:** manual brush corrections, guided selection,
   optional PNG guidance, a legacy automatic U2NetP matte, and a simple
   border-colour key. These are separate from the AI box workflow.
+- **Performance:** a one-frame raw-matte cache reuses inference while adjusting
+  refinement controls on the same source image. The cache is per effect instance.
 
 **Limitations:** Fine branches, hair, fences and similar details may be missed;
 background can remain; a box may select the wrong subject. Results vary with the
-image. There is no motion tracking or GPU inference. CPU processing can be slow,
-especially on video or with several effect instances. Model input is limited to
-at most 1024 pixels on the long edge before the result is upscaled. Check the
-final render, project reload and proxy/full-resolution alignment yourself.
+image. There is no motion tracking, GPU inference, or temporal matte stabilization.
+CPU processing can be slow, especially on video or with several effect instances.
+EfficientSAM input is limited to at most 1024 pixels on the long edge before the
+result is upscaled; legacy U2NetP is fixed at 320×320. **Automatic Matte Resolution,
+Automatic Matte Processing Resolution and Automatic Matte Upsampling Detail apply to the legacy
+automatic/key path; they do not change the EfficientSAM box model's input cap.** Check the final
+render, project reload and proxy/full-resolution alignment yourself.
 
-## Installation for a new user (Windows x64)
+## Install the plugin (no development tools required)
 
-There is currently **no ready-made installer or prebuilt release** in these
-instructions: users build the plugin from source. The steps below use the default
-`main` branch. Do not remove an existing installation without backing it up.
+The intended downloads are the **Windows `.exe` installer**, **Linux x86-64 archive**, and
+**macOS universal archive** on the [GitHub Releases page](https://github.com/Barry1169/ObjectRemoverPlugin/releases).
+This repository branch does not yet have a verified public package release. Once one is published,
+end users should not need Git, VS Code, Visual Studio, CMake, or C++ tools. These packages install
+an OpenFX effect for DaVinci Resolve; they are not standalone apps.
 
-### 1. Prerequisites
+### Windows 10/11, x64
 
-- Windows x64 and DaVinci Resolve with OFX support. The workflow has been used
-  in Resolve on Windows; no general compatibility guarantee is implied.
-- Git, CMake 3.20 or newer, and Visual Studio 2026 / Build Tools with the C++
-  desktop workload and Windows SDK. The provided build script selects the
-  `Visual Studio 18 2026` generator; other versions require adjusting the script
-  or using the [manual CMake instructions](docs/05-build-install-test-windows.md).
-- Internet access for the initial source, SDK, runtime and model downloads.
-- Disk space for Visual Studio, source/build files, ONNX Runtime and models. CPU
-  speed and memory affect responsiveness; no minimum RAM has been established.
+1. Close Resolve and run `AiBgRemover-Setup-Windows-x64.exe`. Approve the Administrator prompt.
+2. From the Start Menu, open **AI Background Remover → Download AI assets**. Review the model notice
+   and confirm if you want CPU box selection enabled. The runtime and model files are downloaded
+   separately to your per-user application data folder.
+3. Restart Resolve and add **AI Background Remover** from **Effects → OpenFX → AI Matting**.
+4. Enable **Open FX Overlay** and draw an **ADD BOX** around a subject. The effect leaves the image
+   unchanged until you draw an add box.
 
-Close Resolve fully before installation. The example uses `C:\AI-Effects`; choose
-another writable location if needed. In an **x64 Native Tools Command Prompt**, run:
+### Linux, x86-64
 
-```bat
-mkdir C:\AI-Effects
-cd /d C:\AI-Effects
-git clone https://github.com/Barry1169/ObjectRemoverPlugin.git
-git clone https://github.com/AcademySoftwareFoundation/openfx.git
-cd /d C:\AI-Effects\ObjectRemoverPlugin
-set "OPENFX_SDK_DIR=C:\AI-Effects\openfx"
-```
+1. Extract `AiBgRemover-Linux-x86_64.tar.gz`.
+2. Open a Terminal in the extracted folder and run `./install-plugin.sh`. It installs the plugin for
+   your current user without an administrator password and offers to download the AI assets.
+3. Review the model notice and confirm if you want box selection enabled. To download assets later,
+   run `./setup-assets.sh` from the extracted folder.
+4. Restart Resolve and add the effect from **Effects → OpenFX → AI Matting**.
 
-If `C:\AI-Effects` already exists, `mkdir` may report that fact; continue. If a
-clone destination already exists, don't overwrite it: use an appropriate existing
-checkout or choose a different path. `OPENFX_SDK_DIR` must point to the SDK folder
-containing `include\ofxImageEffect.h`. Keep this command window open so the
-setting remains available.
+### macOS, Intel or Apple Silicon
 
-### 2. Download the runtime and model files
+1. Extract `AiBgRemover-macOS-universal.zip`.
+2. Open Terminal in the extracted folder and run `./install-plugin.sh`. It installs the plugin for
+   your current user without an administrator password and offers to download the AI assets.
+3. Review the model notice and confirm if you want box selection enabled. To download assets later,
+   run `./setup-assets.sh` from the extracted folder.
+4. Restart Resolve and add the effect from **Effects → OpenFX → AI Matting**.
 
-From the plugin checkout in the same Command Prompt:
-
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-ai.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup-selection.ps1
-```
-
-The first script installs a CPU ONNX Runtime (1.23.2) **and also downloads the
-legacy U2NetP model**, even though U2NetP is not needed for AI box selection.
-The second downloads the official EfficientSAM-Ti encoder and decoder (about
-41 MB total). The scripts verify downloaded hashes and do not overwrite existing
-files; an existing runtime is left unchanged and is not verified. Check the
-scripts' output and stop if a download or hash check fails.
-
-The U2NetP export's terms are **not yet confirmed for commercial use or
-redistribution**. If you do not want it, instead install a compatible x64 CPU
-ONNX Runtime 1.16+ yourself from the
-[official ONNX Runtime releases](https://github.com/microsoft/onnxruntime/releases)
-in `runtime\onnxruntime.dll`, retaining any required provider DLLs and license
-notices, then run only `setup-selection.ps1`. The documented setup script uses
-`onnxruntime-win-x64-1.23.2.zip`, SHA-256
-`0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd`.
-Consult the release's own instructions and terms for the exact files required.
-
-After setup, the box selector expects these files under the **checkout**, not
-inside the plugin bundle:
-
-```text
-ObjectRemoverPlugin\runtime\onnxruntime.dll
-ObjectRemoverPlugin\models\efficientsam_ti_encoder.onnx
-ObjectRemoverPlugin\models\efficientsam_ti_decoder.onnx
-```
-
-The compiled plugin remembers the checkout path. Keep that folder and the files
-there; if you move the checkout, rebuild and reinstall. Model and runtime binaries
-are not committed to this repository.
-
-### 3. Build, test and install
-
-With Resolve still closed, build first in the same command window:
-
-```bat
-tools\build-install.bat build
-```
-
-The script configures and builds the plugin, runs the automated tests, stages a
-bundle and checks its exports. The ordinary test run does not by itself prove
-that your runtime/models or Resolve integration work. Stop if any step fails.
-
-To install, open an **Administrator x64 Native Tools Command Prompt**, return to
-the checkout, and set the SDK path again because environment settings are per
-window:
-
-```bat
-cd /d C:\AI-Effects\ObjectRemoverPlugin
-set "OPENFX_SDK_DIR=C:\AI-Effects\openfx"
-tools\build-install.bat
-```
-
-The script rebuilds and tests, then installs
-`AiBgRemover.ofx.bundle` under `C:\Program Files\Common Files\OFX\Plugins`.
-It replaces an existing bundle of the same name, so back it up first. It also
-attempts to refresh Resolve's OFX plugin cache. Start Resolve only after the
-script succeeds.
+The macOS build is not signed or notarized by this project yet. Gatekeeper or Resolve may block an
+unsigned plugin; a signed/notarized public installer requires the publisher's Apple Developer ID and
+notarization credentials. The packages do not include ONNX Runtime or model weights. Model terms are
+separate from the plugin's source license; review the displayed notice before commercial use or
+redistribution. The optional U2NetP weights are not installed by these helpers.
 
 ## Use the AI box selector
 
@@ -161,33 +110,35 @@ See [the AI box guide](docs/08-ai-box-selection.md) for further detail.
 
 ## Troubleshooting and updates
 
-- **Plugin missing:** make sure the build/install succeeded, Resolve was closed,
-  and the bundle is in the OFX Plugins folder. Restart Resolve. See the
-  [Windows guide](docs/05-build-install-test-windows.md).
-- **Image remains unchanged after a box:** confirm the effect is enabled and the
-  runtime and both model files exist at the workspace paths above. Box mode
-  passes the source through if loading or inference fails rather than silently
-  applying the legacy colour key. Read `log.txt` in the checkout; after
-  installing missing files use **Retry AI Load** or restart Resolve. Fallback
-  log locations include `%ProgramData%\AiBgRemover\log.txt` and
-  `%LOCALAPPDATA%\AiBgRemover\log.txt`.
+- **Plugin missing:** close Resolve, install the package for your platform, then restart Resolve.
+  On Linux/macOS, check that `AiBgRemover.ofx.bundle` is in the user OFX Plugins folder. For
+  developer build details, see the [build and test guide](docs/05-build-install-test-windows.md).
+- **Image remains unchanged after a box:** confirm the effect is enabled, then check that the
+  runtime and both EfficientSAM model files exist in your per-user `AiBgRemover` data folder. The
+  usual locations are `%LOCALAPPDATA%\AiBgRemover` on Windows,
+  `${XDG_DATA_HOME:-$HOME/.local/share}/AiBgRemover` on Linux, and
+  `~/Library/Application Support/AiBgRemover` on macOS. Box mode passes the source through if
+  loading or inference fails rather than silently applying the legacy colour key. Check `log.txt`
+  in that data folder and use **Retry AI Load** or restart Resolve after installing missing files.
 - **Output is inaccurate:** try a different loose box, add/remove prompts, or
   toggle detail recovery. None of these guarantees a correct matte.
-- **Update an existing checkout:** back up projects and the installed bundle,
-  close Resolve, pull the intended branch using `git pull --ff-only`, then
-  rebuild and reinstall. Test old projects: the `AIBGR4` box format is not
-  readable by older plugin builds, and defaults in old projects may differ.
-- **Remove the plugin:** close Resolve and use `tools\build-install.bat uninstall`
-  from an Administrator command prompt. This removes the installed bundle; it
-  does not delete your checkout, model files, or runtime.
+- **Update an installation:** back up projects, close Resolve, install the newer package, then
+  restart Resolve. Test old projects: the `AIBGR4` box format is not readable by older plugin
+  builds, and defaults in old projects may differ.
+- **Remove the plugin:** on Windows, use **Settings → Apps → Installed apps** to uninstall **AI
+  Background Remover OFX Plugin**. On Linux/macOS, close Resolve and remove
+  `AiBgRemover.ofx.bundle` from your user OFX Plugins folder. These steps leave separately
+  downloaded runtime/model files in your per-user data folder; delete that folder separately if
+  you also want to remove those files.
 
 ## Licenses and commercial use
 
-The repository currently has **no top-level project LICENSE file**. Individual
-source files contain MIT SPDX headers, but that is not a substitute for a clear
-project-wide license and copyright review. The repository being public does not
-by itself grant everyone permission to use or redistribute the whole project.
-The owner should select a project license before presenting it as open source.
+The project source is licensed under the MIT License; see the root [`LICENSE`](LICENSE) file.
+Its current copyright line names **Barry**. The copyright holder must own or have permission to
+license all project contributions before distribution. Third-party components and model weights have
+separate terms, and the project's code license does not grant rights to those assets. The repository
+being public does not by itself clear every bundled or downloaded component for redistribution or
+commercial use.
 
 Third-party components have their own terms. The official
 [EfficientSAM repository](https://github.com/yformer/EfficientSAM) is Apache-2.0,
