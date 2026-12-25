@@ -7,7 +7,7 @@ REM   tools\build-install.bat                       build Release + verify + ins
 REM   tools\build-install.bat build                 build Release + verify, do NOT install
 REM   tools\build-install.bat uninstall             remove the installed bundle
 REM
-REM Run from an "x64 Native Tools Command Prompt for VS 2022". If you run it from an ordinary
+REM Run from an "x64 Native Tools Command Prompt" (VS 2022 or VS 2026). If you run it from an ordinary
 REM cmd/powershell window this script will try to locate vcvars64.bat and call it for you.
 REM
 REM INSTALLING NEEDS ADMINISTRATOR RIGHTS (it writes under Program Files) and RESOLVE MUST BE
@@ -16,13 +16,33 @@ REM COMPLETELY CLOSED - a loaded .ofx is file-locked and the copy will fail.
 setlocal EnableExtensions EnableDelayedExpansion
 
 REM -----------------------------------------------------------------------
-REM Configuration - edit these two if your paths differ
+REM Configuration - edit these or set env vars if your paths differ
 REM -----------------------------------------------------------------------
 if "%OPENFX_SDK_DIR%"=="" if defined OFX_SDK_DIR set "OPENFX_SDK_DIR=%OFX_SDK_DIR%"
 set "OFX_PLUGINS_DIR=%CommonProgramFiles%\OFX\Plugins"
 set "BUNDLE_NAME=AiBgRemover.ofx.bundle"
 set "CONFIG=Release"
-set "GENERATOR=Visual Studio 17 2022"
+
+if not defined GENERATOR if defined BARRY_CMAKE_GENERATOR set "GENERATOR=%BARRY_CMAKE_GENERATOR%"
+if not defined GENERATOR if defined VSINSTALLDIR (
+    echo "!VSINSTALLDIR!" | findstr /i "\\18\\" >nul && set "GENERATOR=Visual Studio 18 2026"
+    if not defined GENERATOR echo "!VSINSTALLDIR!" | findstr /i "\\2022\\" >nul && set "GENERATOR=Visual Studio 17 2022"
+)
+if not defined GENERATOR (
+    for %%R in ("%ProgramFiles%\Microsoft Visual Studio\2022" "%ProgramFiles(x86)%\Microsoft Visual Studio\2022") do (
+        if exist "%%~R\" for /d %%E in ("%%~R\*") do (
+            if exist "%%~E\VC\Auxiliary\Build\vcvars64.bat" if not defined GENERATOR set "GENERATOR=Visual Studio 17 2022"
+        )
+    )
+)
+if not defined GENERATOR (
+    for %%R in ("%ProgramFiles%\Microsoft Visual Studio\18" "%ProgramFiles(x86)%\Microsoft Visual Studio\18") do (
+        if exist "%%~R\" for /d %%E in ("%%~R\*") do (
+            if exist "%%~E\VC\Auxiliary\Build\vcvars64.bat" if not defined GENERATOR set "GENERATOR=Visual Studio 18 2026"
+        )
+    )
+)
+if not defined GENERATOR set "GENERATOR=Visual Studio 17 2022"
 
 REM Repo root is the parent of this script's folder.
 set "REPO_ROOT=%~dp0.."
@@ -77,9 +97,16 @@ where cl >nul 2>nul
 if errorlevel 1 (
     echo cl.exe not on PATH - looking for vcvars64.bat ...
     set "VCVARS="
-    for %%D in (
-        "%ProgramFiles%\Microsoft Visual Studio\2022\*\VC\Auxiliary\Build\vcvars64.bat"
-    ) do if exist %%D if not defined VCVARS set "VCVARS=%%~D"
+    for %%R in (
+        "%ProgramFiles%\Microsoft Visual Studio\2022"
+        "%ProgramFiles(x86)%\Microsoft Visual Studio\2022"
+        "%ProgramFiles%\Microsoft Visual Studio\18"
+        "%ProgramFiles(x86)%\Microsoft Visual Studio\18"
+    ) do (
+        if exist "%%~R\" for /d %%E in ("%%~R\*") do (
+            if exist "%%~E\VC\Auxiliary\Build\vcvars64.bat" if not defined VCVARS set "VCVARS=%%~E\VC\Auxiliary\Build\vcvars64.bat"
+        )
+    )
     if not defined VCVARS (
         echo ERROR: could not find vcvars64.bat. Open an "x64 Native Tools Command Prompt"
         echo        and run this script from there.
