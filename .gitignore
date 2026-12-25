@@ -1,6 +1,10 @@
-# Build trees
-build/
+# Build directories (workspace root build and per-plugin standalone builds;
+# CMake also stages each .ofx.bundle under <build>/bundle/)
+build/*
+!build/.gitkeep
 build-*/
+Plugins/*/build/
+Plugins/*/build-*/
 out/
 cmake-build-*/
 CMakeUserPresets.json
@@ -9,7 +13,24 @@ CMakeUserPresets.json
 bundle/
 install/
 *.ofx
+*.exe
 *.ofx.bundle/
+
+# Distribution staging: packaged bundles are build outputs, not source
+Distribution/*
+!Distribution/README.md
+
+# OpenFX SDK: downloaded locally into OpenFX/SDK, shared by all plugins,
+# never committed (see OpenFX/README.md)
+OpenFX/SDK/*
+!OpenFX/SDK/.gitkeep
+!OpenFX/SDK/README.md
+!OpenFX/SDK/include/
+!OpenFX/SDK/Support/
+OpenFX/SDK/include/*
+!OpenFX/SDK/include/.gitkeep
+OpenFX/SDK/Support/*
+!OpenFX/SDK/Support/.gitkeep
 
 # Toolchain droppings
 *.obj
@@ -29,10 +50,15 @@ install/
 .vs/
 .vscode/
 .idea/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
 compile_commands.json
 
 # Models and runtime binaries are large and user-supplied - never commit them.
 models/
+Plugins/*/models/
 *.onnx
 *.onnx.data
 onnxruntime*.dll
@@ -46,9 +72,12 @@ nvrtc64*.dll
 
 # Test output
 docs/test-results/
+Plugins/*/docs/test-results/
 Testing/
 bench-*.md
 
 # Downloaded AI runtime and diagnostics
 runtime/
+Plugins/*/runtime/
 log.txt
+Plugins/*/log.txt

@@ -1,3 +1,8 @@
+> **Historical planning record.** The original toolchain and machine paths in
+> this document are preserved as decision context, not as current build
+> instructions. Use `../README.md` and `05-build-install-test-windows.md` for
+> the DaVinciPlugins workspace and VS2022 commands.
+
 # 03 — Trade-offs and Decision Records
 
 Each record states the decision, the alternatives, and the reason. Where a decision is **provisional

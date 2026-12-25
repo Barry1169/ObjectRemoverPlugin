@@ -31,8 +31,8 @@ invert and output controls apply to AI; Background Colour Tolerance and Softness
 colour key. Edge refinement, GPU and temporal features are not implemented yet. AI is fixed at
 320×320, may be slow on CPU and is not expected to produce fine hair-level matting.
 
-The preferred log is `D:\AI-Effects\ObjectRemoverPlugin-Fix\log.txt` when building from that
-checkout. If unavailable, the plugin tries `%ProgramData%\AiBgRemover\log.txt`, then
+The preferred log is `log.txt` in `Plugins/BarryBgRemover` when building from this
+workspace. If unavailable, the plugin tries `%ProgramData%\AiBgRemover\log.txt`, then
 `%LOCALAPPDATA%\AiBgRemover\log.txt`. Existing projects may show stale static labels. The
 installer preserves any old bundle log before replacement. See the [Windows guide](05-build-install-test-windows.md).
 
@@ -124,17 +124,19 @@ The full list is [doc 01 §7](01-research-and-findings.md) — fourteen items, V
 
 ## Building it yourself
 
-Windows, from an **x64 Native Tools Command Prompt for VS 2026**, with Resolve completely closed:
+From the workspace root, in an **x64 Native Tools Command Prompt for VS 2022**,
+with Resolve completely closed:
 
 ```bat
-cmake -S . -B build -G "Visual Studio 18 2026" -A x64 ^
-      -DOPENFX_SDK_DIR="D:/DavinciCoding/OpenFX/openfx"
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
+  -DOFX_SDK_DIR="D:\path\to\openfx"
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix build\bundle
 ```
 
-Then verify the binary before installing it, and follow
-[doc 05](05-build-install-test-windows.md) for the install steps and the `dumpbin` checks. Two rules
-from your field guide that are easy to forget: run as **administrator** (Program Files), and **close
-Resolve completely** first (a loaded `.ofx` is file-locked).
+The shared helper stages `build/bundle/AiBgRemover.ofx.bundle`; no separate
+manual plist or bundle assembly is needed. To build only this plugin, use
+`cmake -S Plugins\BarryBgRemover` with the same generator and SDK argument.
+Then follow [doc 05](05-build-install-test-windows.md) for installation and the
+`dumpbin` checks. Run as **administrator** for Program Files and close Resolve
+completely first (a loaded `.ofx` is file-locked).

@@ -7,7 +7,7 @@ REM   tools\build-install.bat                       build Release + verify + ins
 REM   tools\build-install.bat build                 build Release + verify, do NOT install
 REM   tools\build-install.bat uninstall             remove the installed bundle
 REM
-REM Run from an "x64 Native Tools Command Prompt for VS 2026". If you run it from an ordinary
+REM Run from an "x64 Native Tools Command Prompt for VS 2022". If you run it from an ordinary
 REM cmd/powershell window this script will try to locate vcvars64.bat and call it for you.
 REM
 REM INSTALLING NEEDS ADMINISTRATOR RIGHTS (it writes under Program Files) and RESOLVE MUST BE
@@ -18,11 +18,11 @@ setlocal EnableExtensions EnableDelayedExpansion
 REM -----------------------------------------------------------------------
 REM Configuration - edit these two if your paths differ
 REM -----------------------------------------------------------------------
-if "%OPENFX_SDK_DIR%"=="" set "OPENFX_SDK_DIR=D:\DavinciCoding\OpenFX\openfx"
+if "%OPENFX_SDK_DIR%"=="" if defined OFX_SDK_DIR set "OPENFX_SDK_DIR=%OFX_SDK_DIR%"
 set "OFX_PLUGINS_DIR=%CommonProgramFiles%\OFX\Plugins"
 set "BUNDLE_NAME=AiBgRemover.ofx.bundle"
 set "CONFIG=Release"
-set "GENERATOR=Visual Studio 18 2026"
+set "GENERATOR=Visual Studio 17 2022"
 
 REM Repo root is the parent of this script's folder.
 set "REPO_ROOT=%~dp0.."
@@ -30,8 +30,20 @@ pushd "%REPO_ROOT%" >nul
 set "REPO_ROOT=%CD%"
 popd >nul
 
+rem Use the workspace SDK when no explicit SDK was supplied.
+if not defined OPENFX_SDK_DIR (
+    if exist "%REPO_ROOT%\..\..\OpenFX\SDK\include\ofxImageEffect.h" (
+        set "OPENFX_SDK_DIR=%REPO_ROOT%\..\..\OpenFX\SDK"
+    )
+)
+if not defined OPENFX_SDK_DIR (
+    echo ERROR: set OPENFX_SDK_DIR or OFX_SDK_DIR to your OpenFX checkout.
+    echo        The workspace fallback is ..\..\OpenFX\SDK.
+    exit /b 1
+)
+
 echo.
-echo === AiBgRemover build-install =====================================
+echo === BarryBgRemover (AiBgRemover) build-install ====================
 echo   repo root      : %REPO_ROOT%
 echo   OpenFX SDK     : %OPENFX_SDK_DIR%
 echo   configuration  : %CONFIG%
@@ -49,8 +61,7 @@ REM 0. Sanity checks
 REM -----------------------------------------------------------------------
 if not exist "%OPENFX_SDK_DIR%\include\ofxImageEffect.h" (
     echo ERROR: cannot find "%OPENFX_SDK_DIR%\include\ofxImageEffect.h".
-    echo        Set OPENFX_SDK_DIR to your OpenFX checkout, e.g.
-    echo            set OPENFX_SDK_DIR=D:\DavinciCoding\OpenFX\openfx
+    echo        Set OPENFX_SDK_DIR or OFX_SDK_DIR to your OpenFX checkout.
     echo        and run this script again.
     exit /b 1
 )
@@ -67,10 +78,6 @@ if errorlevel 1 (
     echo cl.exe not on PATH - looking for vcvars64.bat ...
     set "VCVARS="
     for %%D in (
-        "%ProgramFiles%\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-        "%ProgramFiles(x86)%\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-        "%ProgramFiles%\Microsoft Visual Studio\18\*\VC\Auxiliary\Build\vcvars64.bat"
-        "%ProgramFiles(x86)%\Microsoft Visual Studio\18\*\VC\Auxiliary\Build\vcvars64.bat"
         "%ProgramFiles%\Microsoft Visual Studio\2022\*\VC\Auxiliary\Build\vcvars64.bat"
     ) do if exist %%D if not defined VCVARS set "VCVARS=%%~D"
     if not defined VCVARS (
@@ -92,8 +99,8 @@ REM -----------------------------------------------------------------------
 echo.
 echo [1/5] Configuring ...
 cmake -S "%REPO_ROOT%" -B "%REPO_ROOT%\build" -G "%GENERATOR%" -A x64 ^
-      -DOPENFX_SDK_DIR="%OPENFX_SDK_DIR%" ^
-      -DBUILD_TESTS=ON ^
+      -DOFX_SDK_DIR="%OPENFX_SDK_DIR%" ^
+      -DBARRYBGREMOVER_BUILD_TESTS=ON ^
       -DOFX_STATIC_CRT=ON ^
       -DOFX_DEFAULT_LOG_LEVEL=Info ^
       -DAIBGR_WORK_DIR="%REPO_ROOT%"
@@ -141,10 +148,10 @@ REM 4. Stage the bundle and verify the binary
 REM -----------------------------------------------------------------------
 echo.
 echo [4/5] Staging bundle and verifying exports ...
-if exist "%REPO_ROOT%\build\bundle" rmdir /s /q "%REPO_ROOT%\build\bundle"
-cmake --install "%REPO_ROOT%\build" --config %CONFIG% --prefix "%REPO_ROOT%\build\bundle"
-if errorlevel 1 (
-    echo INSTALL/STAGING FAILED.
+rem The shared BarryPlugin helper staged the bundle during the build.
+rem Do not delete it before checking the generated plist and binary.
+if not exist "%REPO_ROOT%\build\bundle\%BUNDLE_NAME%\Contents\Info.plist" (
+    echo ERROR: the shared helper did not stage Info.plist.
     exit /b 1
 )
 

@@ -23,7 +23,7 @@ moving camera or subject. The new feature has not yet been tested in Windows or 
    infer areas between strokes.
 4. Hide the reference layer. You should see only red/green strokes over checkerboard transparency.
    Save an editable `.xcf` copy separately. Use **File → Export As** to export the visible guidance
-   layer as a **new PNG with transparency**, e.g. `D:\AI-Effects\ObjectRemoverPlugin-Fix\tree-guide.png`.
+   layer as a **new PNG with transparency**, e.g. `Plugins/BarryBgRemover/tree-guide.png`.
    Do not export with the original reference visible or the transparent areas will become opaque.
 5. In Resolve, keep **Model Selection → U2NetP (AI, CPU)** for the base matte. Under **Matte
    Refinement**, choose the file in **Guidance PNG (green keep, red remove)**. Use **Output → Matte
